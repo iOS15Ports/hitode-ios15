@@ -164,6 +164,8 @@ pub struct Sys {
     next_tid: u32,
     /// Mapped guest images, for backtraces and profiles; the OS layer's loader fills it.
     pub images: Images,
+    /// A guest loader that owns static TLS expects a null vector until thread attach.
+    pub loader_manages_tls: bool,
     /// Static TLS templates, by TLS index.
     pub tls_images: Vec<TlsImage>,
     /// Initializers run once on the main context before its requested execution starts.
@@ -182,6 +184,9 @@ pub struct Sys {
     pub process_prepare: Option<ProcessPrepare>,
     /// Personality work before a context parks on an Outcome::Block.
     pub context_wait: Option<fn(&mut Env<'_>) -> Option<Outcome>>,
+    /// The program is known to draw frames without pause and to poll for
+    /// messages between them (PROC-CLOCK-8).
+    pub paces_frames: bool,
     /// Personality work each time a context is about to run guest code, at
     /// most once per scheduling quantum (for example, guest-visible clocks).
     pub context_run: Option<fn(&mut Env<'_>)>,
@@ -666,6 +671,7 @@ impl Sys {
         let thread_handle = self.objects.insert(Object::Thread { ctx: id });
         self.contexts.push(Context {
             audio_call_us: None,
+            audio_service_us: None,
             audio_guest,
             suspend_count: 0,
             completion: std::sync::Arc::new(process::Completion::default()),
@@ -721,6 +727,9 @@ impl Sys {
         cpu: &mut dyn Guest,
         teb: u32,
     ) -> Result<(u32, Vec<(u32, u32)>), MemFault> {
+        if self.loader_manages_tls {
+            return Ok((0, Vec::new()));
+        }
         // The directory stays fixed across later image loads; individual blocks
         // likewise keep their addresses while other modules arrive or retire.
         let directory = self.vm.alloc(cpu, PAGE, Prot::RW)?;
@@ -951,8 +960,22 @@ impl Sys {
             .collect()
     }
 
-    /// Audio after a timestamp, or a guest reference marker protecting the
-    /// context conservatively for its lifetime.
+    /// Guest reference bodies can mark a context without entering the host.
+    /// Charge a pending mark at observation time on the execution owner so
+    /// the shared word can report the next reference, even in the same run.
+    pub fn observe_audio_service(&mut self, id: CtxId) -> Option<u64> {
+        let c = self.contexts.get_mut(id as usize)?;
+        if let Some(word) = &c.audio_guest
+            && word.load() != 0
+        {
+            word.store(0);
+            c.audio_call_us = Some(self.clock.now_us());
+            c.audio_service_us = c.audio_call_us;
+        }
+        c.audio_service_us
+    }
+
+    /// Audio after a timestamp, including an unsampled guest reference.
     pub fn audio_called_after(&self, id: CtxId, since_us: u64) -> bool {
         self.contexts.get(id as usize).is_some_and(|c| {
             c.audio_call_us.is_some_and(|at| at > since_us)
@@ -2145,8 +2168,11 @@ impl Dispatch<'_> {
         let binding = self.sys.thunks.get(index);
         let (audio, f) = (binding.audio, binding.f);
         if audio {
-            self.sys.contexts[self.sys.current as usize].audio_call_us =
-                Some(self.sys.clock.now_us());
+            let context = &mut self.sys.contexts[self.sys.current as usize];
+            context.audio_call_us = Some(self.sys.clock.now_us());
+            if !binding.audio_status {
+                context.audio_service_us = context.audio_call_us;
+            }
         }
         let esp = cpu.reg(Reg::Esp);
         self.unwind_escaped(cpu, |frame| esp >= frame.stack, "callback")?;
@@ -2660,6 +2686,7 @@ impl<B: Backend> Machine<B> {
             process_identity: process::ProcessIdentity::new(0x1000),
             next_tid: 0x1004,
             images: Images::default(),
+            loader_manages_tls: false,
             tls_images: Vec::new(),
             process_init: VecDeque::new(),
             process_ready: Vec::new(),
@@ -2670,6 +2697,7 @@ impl<B: Backend> Machine<B> {
             process_return: None,
             process_prepare: None,
             context_wait: None,
+            paces_frames: false,
             context_run: None,
             exception_handler: None,
             first_cpu_fault: None,
@@ -2840,6 +2868,7 @@ impl<B: Backend> Machine<B> {
         self.sys.stats.enabled = parent.sys.stats.enabled;
         self.sys.stats.services_enabled = parent.sys.stats.services_enabled;
         self.sys.call_limit = parent.sys.call_limit;
+        self.sys.paces_frames = parent.sys.paces_frames;
         self.sys.trace = parent.sys.trace.clone();
         self.sys.set_frame_pacer(
             parent.sys.frame_pacer.clone(),
@@ -3287,6 +3316,16 @@ impl<B: Backend> Machine<B> {
                     self.sys.contexts[id].progress.new_work();
                 }
             }
+            // Between frames the paced engine only polls its queue. Keep
+            // the contexts ready so a delivery can interrupt this wait.
+            let paced_peeks = self.sys.paces_frames
+                && self.sys.poll_wake.is_some()
+                && self
+                    .sys
+                    .active_contexts()
+                    .filter(|c| c.is_ready())
+                    .all(|c| c.poll_peek_depth != 0 && !c.spin.yielded_frame)
+                && !self.sys.frame_pacer_input_held();
             // Real time: polling contexts would spin the host. Hand control back so the host
             // can wait until what they observed can change (PROC-CLOCK-6).
             // Requested skipping retains the full proof: bounded iteration work
@@ -3294,7 +3333,7 @@ impl<B: Backend> Machine<B> {
             if !self.sys.clock.is_virtual()
                 && self.sys.only_polling()
                 && (self.sys.polling_settled()
-                    || (self.sys.quiet_polling()
+                    || ((paced_peeks || self.sys.quiet_polling())
                         && !self
                             .time_skip_source
                             .as_ref()
@@ -3312,10 +3351,14 @@ impl<B: Backend> Machine<B> {
                 // Timeless polls see nothing new before a delivery, which
                 // wakes the host, or a deadline. Others end on the tick that
                 // timed waits expire on, so both share a wake.
-                let soon = (!self.sys.polling_timeless()).then(|| {
-                    let soon = sched::next_tick(self.sys.clock.now_us() + 1);
-                    self.sys.frame_spin_round(soon).unwrap_or(soon)
-                });
+                let soon = if paced_peeks && let Some(at) = self.sys.next_vsync() {
+                    Some(at)
+                } else if self.sys.polling_timeless() {
+                    None
+                } else {
+                    let tick = sched::next_tick(self.sys.clock.now_us() + 1);
+                    Some(self.sys.frame_spin_round(tick).unwrap_or(tick))
+                };
                 let t = match (self.sys.next_deadline(), soon) {
                     (Some(d), Some(s)) => Some(d.min(s)),
                     (d, s) => d.or(s),

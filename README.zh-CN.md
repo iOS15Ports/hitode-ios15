@@ -67,7 +67,9 @@ Hitode 不针对某个游戏或引擎做适配，而是实现 32 位 Windows 视
 
 不支持：64 位程序；使用 Direct3D 12、Vulkan 或 OpenGL 的程序；需要绕过保护壳或 DRM 才能运行的程序。
 
-想知道自己的游戏能不能玩，直接导入试试就好。进不去、卡死、闪退、卡顿或者耗电异常，欢迎[告诉我们](https://github.com/hitode-project/hitode/issues/new?template=game-issue.yml)哪款游戏、出了什么问题，附上启动器生成的匿名报告更好。我们会把同一原因的问题归到一起，修复放进通用行为，一处修好，同类游戏都会受益。已知问题见 [issue 列表](https://github.com/hitode-project/hitode/issues?q=label%3Acompatibility)；能玩的游戏欢迎到 [Discussions](https://github.com/hitode-project/hitode/discussions) 分享。
+导入游戏试试吧。遇到问题可以先查[已知问题](https://github.com/hitode-project/hitode/issues?q=label%3Acompatibility)，[提交 issue](https://github.com/hitode-project/hitode/issues/new?template=game-issue.yml) 时请写明游戏名和具体现象。也欢迎在 [Discussions](https://github.com/hitode-project/hitode/discussions) 分享运行顺畅的游戏。
+
+也可以在启动器里匿名提交报告或通过邮件反馈。
 
 ## 支持的平台
 

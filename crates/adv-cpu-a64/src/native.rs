@@ -1296,6 +1296,10 @@ impl Native {
         self.plans.baseline_only = true;
     }
 
+    pub(crate) fn tier1_only(&self) -> bool {
+        self.plans.baseline_only
+    }
+
     pub(crate) fn set_spin_yield(&mut self, enabled: bool) {
         self.runtime.spin_yield = u32::from(enabled);
     }
@@ -1752,6 +1756,85 @@ mod tests {
         memory
             .protect(HEAD, 4096, READ | adv_cpu_core::EXEC | extra)
             .unwrap();
+    }
+
+    // spec: A64-CTL-10 A64-OPT-8
+    #[test]
+    fn reload_rediscovers_a_loop_with_a_separate_backedge_unit() {
+        let (mut memory, mut native) = native();
+        native.first_visits = false;
+        native.count_resident_entries = true;
+        // More than one Tier-1 trace. The final unit jumps back to HEAD.
+        let mut body = vec![0x40; 120]; // inc eax
+        body.extend_from_slice(&[0x49, 0x75, (-123i8) as u8]); // dec ecx; jnz HEAD
+        let stop = HEAD + body.len() as u32;
+        native.observe_stop(stop);
+        for iteration in 1..=6 {
+            load_code(&mut memory, &body, 0);
+            let mut state = cpu(HEAD, 0, 200);
+            let entries = native.diagnostics.resident_entries;
+            for _ in 0..32 {
+                if state.eip == stop {
+                    break;
+                }
+                enter(&mut native, &mut memory, stop, &mut state);
+            }
+            assert_eq!(state.eip, stop, "load {iteration}");
+            assert_eq!(state.regs[0], 0x5a5a_5a5a + 120 * 200);
+            assert!(
+                native.diagnostics.resident_entries > entries,
+                "load {iteration}"
+            );
+            memory.unmap(HEAD, 4096).unwrap();
+            native.invalidate(&mut memory);
+        }
+    }
+
+    // spec: A64-CTL-10 A64A-ROLE-2
+    #[test]
+    fn reload_preserves_hot_placements_and_replaces_cold_ones() {
+        let (mut memory, mut native) = native();
+        native.first_visits = false;
+        const CAP: u32 = reload::LIMIT as u32;
+        const COUNT: u32 = CAP + CAP / 2;
+        let stop = HEAD + 0x4000;
+        native.observe_stop(stop);
+        let mut code = Vec::new();
+        for i in 0..COUNT {
+            code.push(0xb8); // mov eax, i
+            code.extend_from_slice(&i.to_le_bytes());
+            code.push(0xe9); // jmp stop
+            code.extend_from_slice(&(stop - HEAD - 10 * (i + 1)).to_le_bytes());
+        }
+        // Retire a quarter of the address range and keep enough pressure
+        // for a full CLOCK sweep, independent of page invalidation order.
+        for iteration in 1..=8 {
+            memory.map(HEAD, 0x4000, READ | WRITE).unwrap();
+            memory.write(HEAD, &code).unwrap();
+            memory
+                .protect(HEAD, 0x4000, READ | adv_cpu_core::EXEC)
+                .unwrap();
+            let before = native.front_units;
+            let range = if iteration <= 4 {
+                0..CAP + 76
+            } else {
+                CAP / 4..COUNT
+            };
+            for i in range {
+                let mut state = cpu(HEAD + 10 * i, 0, 0);
+                enter(&mut native, &mut memory, stop, &mut state);
+                assert_eq!(state.regs[0], i);
+            }
+            let rebuilt = native.front_units - before;
+            match iteration {
+                3 | 4 => assert_eq!(rebuilt, 76),
+                5..=7 => assert!(rebuilt <= CAP as u64 / 2),
+                8 => assert_eq!(rebuilt, CAP as u64 / 4),
+                _ => {}
+            }
+            memory.unmap(HEAD, 0x4000).unwrap();
+            native.invalidate(&mut memory);
+        }
     }
 
     // spec: A64-CTL-10 A64A-ROLE-2

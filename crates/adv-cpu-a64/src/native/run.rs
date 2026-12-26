@@ -855,6 +855,7 @@ impl Native {
         }
         let _w = crate::cache::write_batch();
         let mut dropped = false;
+        self.code.reload.begin_batch();
         for page in dirty_pages.into_keys() {
             self.decodes.invalidate(page);
             let mask = dirty_lines.get(&page).copied().unwrap_or(u64::MAX);
@@ -1065,8 +1066,8 @@ impl Native {
         }
         let entry = self.place_tier1(memory, eip, &work, &unit, key, true);
         if let Some(entry) = entry {
-            if !loops && work.internal_links().is_empty() {
-                self.remember_unit(memory, eip, &unit, entry);
+            if !loops {
+                self.remember_unit(memory, eip, &unit, entry, &work);
             }
             self.code.helpers.extend(unit.helpers().iter().cloned());
             let table_target = unit.table_target;

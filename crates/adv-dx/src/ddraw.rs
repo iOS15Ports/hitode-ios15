@@ -240,6 +240,8 @@ enum Loss {
 pub struct DirectDraw {
     pub(super) context: u32,
     submitted: Option<u32>,
+    /// This call showed a frame, even one that changed nothing (PROC-CLOCK-8).
+    showed: bool,
     /// Text records' surface moves for the call in progress (WINE-UNIX-8).
     pub(crate) text: crate::text::SurfaceMoves,
     com: Option<CommonCom>,
@@ -315,6 +317,7 @@ impl DirectDraw {
         Self {
             context: 0,
             submitted: None,
+            showed: false,
             text: Default::default(),
             com: None,
             pending_guest: Vec::new(),
@@ -441,6 +444,7 @@ impl DirectDraw {
 
     /// Note for text records that the screen shows `damage` of surface `sid`.
     fn note_present<P: Presenter>(&mut self, surfaces: &Surfaces<P>, sid: u32, damage: Rect) {
+        self.showed = true;
         let rect = damage.clipped(surfaces[sid].rect());
         if self.text.on() && !rect.empty() {
             self.text
@@ -1433,22 +1437,30 @@ impl DirectDraw {
             return Ok(0);
         }
         if id == api::DD_CREATE || id == api::DD_CREATE_OLD {
-            m.arg_put_u32(a[1], 0)?;
-            if a[0] != 0
-                || (id == api::DD_CREATE
-                    && (a[3] != 0 || m.arg_read(a[2], 16)?.as_ref() != IID_DDRAW7))
-                || (id == api::DD_CREATE_OLD && a[2] != 0)
-            {
+            let (outer, version) = if id == api::DD_CREATE_OLD {
+                (a[2], 1)
+            } else {
+                (a[3], 7)
+            };
+            if outer != 0 {
+                return Ok(0x8004_0110); // CLASS_E_NOAGGREGATION
+            }
+            if a[1] == 0 {
                 return Ok(INVALID);
             }
-            let Some(p) = self.com_version(
-                objects,
-                surfaces,
-                Kind::Device,
-                if id == api::DD_CREATE_OLD { 1 } else { 7 },
-                m,
-            )?
-            else {
+            if id == api::DD_CREATE && (a[2] == 0 || m.arg_read(a[2], 16)?.as_ref() != IID_DDRAW7) {
+                return Ok(INVALID);
+            }
+            m.arg_put_u32(a[1], 0)?;
+            // Windows treats 1 and 2 as DDCREATE selector flags. Other values
+            // are GUID pointers, and the all-zero GUID selects the default.
+            if !matches!(a[0], 0..=2) {
+                let selector = m.arg_read(a[0], 16)?;
+                if selector.as_ref() != [0; 16] {
+                    return Ok(0x8876_0231); // DDERR_INVALIDDIRECTDRAWGUID
+                }
+            }
+            let Some(p) = self.com_version(objects, surfaces, Kind::Device, version, m)? else {
                 return Ok(0x8007000e);
             };
             m.arg_put_u32(a[1], p)?;

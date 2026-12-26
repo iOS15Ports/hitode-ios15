@@ -5,6 +5,41 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, Runtime};
 
+pub mod delivery;
+
+/// A session may end while its snapshot is queued. Only a timeout supplies
+/// evidence about how quickly the execution thread answered.
+#[cfg(any(test, target_os = "macos", target_os = "android", target_os = "ios"))]
+pub(crate) fn live_snapshot(
+    reply: Result<adv_report::RunSummary, std::sync::mpsc::RecvTimeoutError>,
+) -> adv_report::RunSummary {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    match reply {
+        Ok(summary) => summary,
+        Err(RecvTimeoutError::Disconnected) => adv_report::RunSummary::default(),
+        Err(RecvTimeoutError::Timeout) => adv_report::RunSummary {
+            run: Some(adv_report::RunInfo {
+                jit: true,
+                stop: adv_report::StopReason::LiveSnapshot,
+                exit_code: None,
+                processes: 1,
+                failed_is_child: false,
+                crash: None,
+                dialogs_shown: 0,
+                present_size: None,
+            }),
+            hang: Some(adv_report::HangSnapshot {
+                exec_thread_responsive: false,
+                idle_wait_pct: None,
+                threads: Vec::new(),
+                top_boundaries: Vec::new(),
+            }),
+            ..Default::default()
+        },
+    }
+}
+
 /// The report fields the user cannot remove (`ReportBase` in report.ts).
 #[derive(Serialize)]
 pub struct ReportBase {
@@ -105,6 +140,39 @@ pub fn report_json(report: Report) -> Result<String, String> {
     adv_report::to_json(&report)
 }
 
+// Keep the destination and allowed headers fixed even if the webview passes arbitrary text.
+fn feedback_url(subject: &str, body: &str) -> Result<String, &'static str> {
+    if subject.contains(char::is_control) || body.contains('\0') {
+        return Err("invalid");
+    }
+    let mut url = tauri::Url::parse("mailto:feedback@hitode.moe").unwrap(); // privacy: allow the public project mailbox
+    let body = body
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n");
+    url.query_pairs_mut()
+        .append_pair("subject", subject)
+        .append_pair("body", &body);
+    // RFC 6068 uses %20 for spaces. A literal plus is already encoded as %2B.
+    let url = url.as_str().replace('+', "%20");
+    if url.len() > 1800 {
+        return Err("long");
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+pub async fn open_feedback_email<R: Runtime>(
+    app: AppHandle<R>,
+    subject: String,
+    body: String,
+) -> Result<(), &'static str> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(feedback_url(&subject, &body)?, None::<&str>)
+        .map_err(|_| "unavailable")
+}
+
 /// Civil date (UTC) of a Unix day number.
 fn date(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -189,6 +257,40 @@ pub async fn share_report(app: AppHandle, path: PathBuf) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    // spec: REPORT-DIAG-1
+    #[test]
+    fn a_dropped_snapshot_sender_does_not_count_as_a_timeout() {
+        use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+
+        let ended = super::live_snapshot(Err(Disconnected));
+        assert_eq!(ended, adv_report::RunSummary::default());
+
+        let late = super::live_snapshot(Err(Timeout));
+        assert_eq!(late.run.unwrap().stop, adv_report::StopReason::LiveSnapshot);
+        assert!(!late.hang.unwrap().exec_thread_responsive);
+
+        let captured = adv_report::RunSummary {
+            timeline: Some(adv_report::Timeline {
+                frames: 12,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(super::live_snapshot(Ok(captured.clone())), captured);
+    }
+
+    // spec: REPORT-SAVE-5
+    #[test]
+    fn email_encodes_fields_for_one_fixed_recipient() {
+        let url = super::feedback_url("A + B", "a&bcc=x\n#?").unwrap();
+        assert_eq!(
+            url,
+            "mailto:feedback@hitode.moe?subject=A%20%2B%20B&body=a%26bcc%3Dx%0D%0A%23%3F" // privacy: allow the public project mailbox
+        );
+        assert!(super::feedback_url("a\r\nbcc:x", "").is_err());
+        assert_eq!(super::feedback_url("a", &"x".repeat(2000)), Err("long"));
+    }
+
     #[test]
     fn unix_days_become_civil_dates() {
         assert_eq!(super::date(0), (1970, 1, 1));
