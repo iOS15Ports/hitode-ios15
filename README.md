@@ -67,7 +67,9 @@ Hitode does not target particular games or engines. It implements the system fea
 
 Not supported: 64-bit programs; programs that use Direct3D 12, Vulkan or OpenGL; programs that only run after bypassing a protector or DRM.
 
-To find out whether your game runs, import it and try. If it will not start, freezes, crashes, stutters or drains the battery, [tell us](https://github.com/hitode-project/hitode/issues/new?template=game-issue.yml) which game and what happened, ideally with the anonymous report the launcher creates. Issues with the same cause are grouped together, and the fix goes into the shared behavior, so one fix helps every similar game. Known problems are in the [issue list](https://github.com/hitode-project/hitode/issues?q=label%3Acompatibility); share the games that play well in [Discussions](https://github.com/hitode-project/hitode/discussions).
+Import your game and give it a try. Check [known issues](https://github.com/hitode-project/hitode/issues?q=label%3Acompatibility) before [reporting a problem](https://github.com/hitode-project/hitode/issues/new?template=game-issue.yml). Include the game title and what happened. Share games that run well in [Discussions](https://github.com/hitode-project/hitode/discussions).
+
+You can also submit reports anonymously or send feedback by email from the launcher.
 
 ## Platforms
 

@@ -149,6 +149,18 @@ Clock reads are clock system calls and services, RDTSC, and loads from the const
 While time skipping is requested, ready polling contexts MUST retain PROC-CLOCK-5's full repeated-interval proof.
 **Verification**: Test
 
+### PROC-CLOCK-8 Unpaced musica frames
+
+**Rule**: In musica sessions, the first yield after a DirectDraw frame MUST wait for its next refresh, even when pixels match.
+It MUST NOT wait for a missed refresh, without a display clock, or with input held.
+Between frames, when all ready contexts yield in empty peeks, the session MAY rest until refresh or earlier delivery.
+**Verification**: Test
+
+The engine has `scr.paz` and `sys.paz` beside its program. Child processes inherit the choice.
+The submitting thread yields through `NtYieldExecution` or a zero delay.
+Between frames the peek wait keeps contexts ready and respects earlier deadlines and wakeups.
+Held input disables pacing. Time skipping retains the full repeated-interval requirement.
+
 ## Isolation
 
 ### PROC-ISO-1 Separate processes
@@ -246,7 +258,7 @@ Withdrawn: none
 | Storage | Shared words MUST survive guest unmapping. |
 | Admission | Enrollment MUST require one public reference and the default reference limit. Allocation failure MUST preserve ordinary handlers. |
 | Internal owners | A zero-public-reference object MUST retain internal bindings until their final release. |
-| Audio | Guest audio references MUST mark the context through the private TEB extension at 0xffc, conservatively protecting it from cadence stretching for its lifetime. |
+| Audio | Guest audio references MUST mark the calling context through the private TEB extension at 0xffc. Only the execution owner MAY consume the mark. It MUST record the observation on the guest wait clock and allow later references to set the mark again (EXEC-CORE-4, GFX-PACE-1). |
 | Unsupported backends | Backends without shared-word support MUST retain ordinary handlers. |
 
 ### PROC-MACH-9 Host boundary accounting

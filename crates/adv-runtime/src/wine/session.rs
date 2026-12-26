@@ -947,6 +947,10 @@ impl Session {
         machine.ext.insert(milestones.clone());
         machine.ext.get_mut::<SurfaceStore>().milestones = Some(milestones.clone());
         prepare(&mut machine)?;
+        machine.sys.paces_frames = prepared
+            .host_image
+            .as_deref()
+            .is_some_and(super::musica::runs);
         let hotpatch = hotpatch::load(&prefix, prepared.host_image.as_deref());
         machine.ext.insert(hotpatch.clone());
         // A program's output replaces the game's; its input reads what it is
@@ -1514,6 +1518,9 @@ impl Session {
             self.fonts.configure(&mut machine)?;
             adv_drv::codec::install(&mut machine.ext, adv_drv::codec::mode(&self.machine.ext));
             machine.inherit_policy(&self.machine);
+            if self.machine.cpu.executor().tier1_only() {
+                machine.cpu.executor_mut().use_tier1_only();
+            }
             if let Some(vsync) = self
                 .machine
                 .ext
@@ -1695,6 +1702,7 @@ impl Session {
         wparam: u32,
         lparam: u32,
     ) -> Result<bool, String> {
+        self.interrupt_repeat();
         self.machine.sys.schedule_trace.event(
             "input",
             0,
@@ -1739,6 +1747,11 @@ impl Session {
         adv_drv::user::input::mouse_button_pending(&self.machine.ext)
     }
 
+    fn interrupt_repeat(&mut self) {
+        #[cfg(feature = "gpu")]
+        adv_dx::d3d9::interrupt_repeat(&mut self.machine.sys, &mut self.machine.ext);
+    }
+
     /// Wake the guest for what the driver queued.
     fn poke(&mut self) -> Result<(), String> {
         self.machine.visit_context(None, adv_nt::server::run)?;
@@ -1753,12 +1766,14 @@ impl Session {
     /// Committed IME text for the presented window; returns the characters
     /// queued.
     pub fn text(&mut self, text: &str) -> usize {
+        self.interrupt_repeat();
         let typed = adv_drv::user::input::text(&mut self.machine.ext, text);
         if self.poke().is_ok() { typed } else { 0 }
     }
 
     /// Release what the host holds down, as when its window loses focus.
     pub fn release_input(&mut self) -> usize {
+        self.interrupt_repeat();
         let released = adv_drv::user::input::release(&mut self.machine.ext);
         if self.poke().is_ok() { released } else { 0 }
     }
@@ -1823,6 +1838,7 @@ impl Session {
     }
 
     pub fn dialog_event(&mut self, event: crate::DialogEvent) -> bool {
+        self.interrupt_repeat();
         let queued = project::dialog_event(&mut self.machine.ext, event);
         self.queued(queued)
     }
@@ -1832,6 +1848,7 @@ impl Session {
     }
 
     pub fn menu_event(&mut self, event: crate::MenuEvent) -> bool {
+        self.interrupt_repeat();
         let queued = project::menu_event(&mut self.machine.ext, event);
         self.queued(queued)
     }

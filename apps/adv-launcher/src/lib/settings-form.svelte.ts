@@ -3,7 +3,6 @@ import {
   GAME_DEFAULTS,
   codepagePreview,
   fakeRegistryFiles,
-  fakeReports,
   fakeRoots,
   loadGameSetup,
   loadMissingFonts,
@@ -17,6 +16,7 @@ import { call, inTauri, libraryOnly } from "./bridge";
 import { missingFonts, type FontFile, type FontSlot, type MissingFont } from "./font-setup";
 import { libraryInspect, type Codepage, type ExeCandidate } from "./host";
 import { library } from "./library.svelte";
+import { playtimeTracking } from "./play-sync.svelte";
 import { prefs, savePrefs, type Accent, type Filter, type Prefs } from "./prefs.svelte";
 import { filterOverride, gameFilter, setGameFilter } from "./upscaling.svelte";
 import type { Game } from "./types";
@@ -32,6 +32,13 @@ export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]): void {
   savePrefs();
 }
 
+export function retryTracking() {
+  const target = playtimeTracking.failedTarget;
+  if (target === undefined) return;
+  setPref("trackPlayTime", target);
+  playtimeTracking.retry++;
+}
+
 export const ACCENTS: { value: Accent; label: string }[] = [
   { value: "blue", label: "蓝" },
   { value: "sky", label: "天蓝" },
@@ -43,15 +50,10 @@ export const ACCENTS: { value: Accent; label: string }[] = [
   { value: "graphite", label: "石墨" },
 ];
 
-/** Library folders and sent reports; kept for the session. */
+/** Library folders kept for the session. */
 class GeneralSettings {
   roots = $state<LibraryRoot[]>(fakeRoots.map((r) => ({ ...r })));
-  withdrawn = $state<Record<string, boolean>>({});
   keyReset = $state(false);
-
-  readonly reports = $derived(
-    fakeReports.map((r) => ({ ...r, title: library.get(r.gameId)?.title ?? t("已移除的游戏") })),
-  );
 
   rootMeta(root: LibraryRoot): string {
     const count = library.games.filter((g) => g.path.startsWith(root.path + "/")).length;

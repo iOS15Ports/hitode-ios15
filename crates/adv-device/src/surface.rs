@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod blt;
 pub use blt::{Blt, BltError, BltFailure, BltKey, BltRules, BltSurface, MemoryClass};
@@ -1407,6 +1408,9 @@ pub struct Surfaces<P: Presenter> {
     /// The native surface last presented, when it is the current base.
     #[cfg(feature = "gpu")]
     native_source: Option<u32>,
+    /// Execution-wide submission that last published this store's native base.
+    #[cfg(feature = "gpu")]
+    native_publication: Option<u64>,
     #[cfg(feature = "gpu")]
     video_base: Option<crate::gpu::Target>,
     #[cfg(feature = "gpu")]
@@ -1425,8 +1429,8 @@ pub struct Surfaces<P: Presenter> {
     surfaces: BTreeMap<u32, Entry>,
     damage_history: DamageHistory,
     software_source: Option<u32>,
-    /// Damaged and total pixels of the last software publication.
     software_pending: Option<SoftwareFrame>,
+    flush_pending: Arc<AtomicBool>,
 
     primary: Option<u32>,
     deferred_presentation: bool,
@@ -1495,6 +1499,8 @@ impl<P: Presenter> Surfaces<P> {
             #[cfg(feature = "gpu")]
             native_source: None,
             #[cfg(feature = "gpu")]
+            native_publication: None,
+            #[cfg(feature = "gpu")]
             video_base: None,
             #[cfg(feature = "gpu")]
             windows: Windows::default(),
@@ -1509,6 +1515,7 @@ impl<P: Presenter> Surfaces<P> {
             damage_history: DamageHistory::default(),
             software_source: None,
             software_pending: None,
+            flush_pending: Arc::default(),
 
             primary: None,
             deferred_presentation: false,
@@ -1667,7 +1674,7 @@ impl<P: Presenter> Surfaces<P> {
             .as_ref()
             .is_some_and(|p| p.source == id)
         {
-            self.software_pending = None;
+            self.take_software_frame();
         }
         #[cfg(feature = "gpu")]
         if self.native_source == Some(id) {
@@ -2079,6 +2086,11 @@ impl<P: Presenter> Surfaces<P> {
         self.software_source = None;
         destination.captured_serial = serial;
         destination.frame_mailbox = endpoint;
+        #[cfg(feature = "gpu")]
+        {
+            self.native_publication = None;
+            destination.native_publication = None;
+        }
         destination.deferred_presentation = self.deferred_presentation;
         // The former foreground can keep producing its local pending frame.
         self.deferred_presentation = true;
@@ -2305,11 +2317,14 @@ impl<P: Presenter> Surfaces<P> {
             {
                 self.flush(m, FlushReason::Immediate)?;
             }
-            let pending = self.software_pending.get_or_insert_with(|| SoftwareFrame {
-                source: id,
-                writer: context,
-                started: std::time::Instant::now(),
-                damage: Region::empty((full.w, full.h)),
+            let pending = self.software_pending.get_or_insert_with(|| {
+                self.flush_pending.store(true, Ordering::Relaxed);
+                SoftwareFrame {
+                    source: id,
+                    writer: context,
+                    started: std::time::Instant::now(),
+                    damage: Region::empty((full.w, full.h)),
+                }
             });
             pending.writer = context;
             if !damage.empty() {
@@ -2322,6 +2337,15 @@ impl<P: Presenter> Surfaces<P> {
             self.flush(m, FlushReason::Timeout)?;
         }
         Ok(())
+    }
+    /// Shared with message services that must leave a writer's flush to its owner.
+    pub fn flush_pending(&self) -> Arc<AtomicBool> {
+        self.flush_pending.clone()
+    }
+    fn take_software_frame(&mut self) -> Option<SoftwareFrame> {
+        let frame = self.software_pending.take()?;
+        self.flush_pending.store(false, Ordering::Relaxed);
+        Some(frame)
     }
     fn software_expired(&self) -> bool {
         self.software_pending
@@ -2348,7 +2372,7 @@ impl<P: Presenter> Surfaces<P> {
         }
     }
     pub fn flush(&mut self, m: &dyn SurfaceMemory, reason: FlushReason) -> Result<bool, String> {
-        let Some(pending) = self.software_pending.take() else {
+        let Some(pending) = self.take_software_frame() else {
             return Ok(false);
         };
         let before = self.stats.published_frames;
@@ -2722,7 +2746,9 @@ impl<P: Presenter> Surfaces<P> {
             .checked_add(1)
             .ok_or("presentation serial exhausted")?;
         let damage = damage
-            .filter(|_| self.native_source == Some(id))
+            .filter(|_| {
+                self.native_source == Some(id) && self.native_publication == self.gpu.publication()
+            })
             .unwrap_or_else(|| Region::whole(extent));
         let video = self.native_video(extent);
         let windows = self.window_layers(extent);
@@ -2730,9 +2756,10 @@ impl<P: Presenter> Surfaces<P> {
             .present(image, damage, serial, video, windows)
             .map_err(|error| error.to_string())?;
         // A later native Present supersedes software work still waiting to publish.
-        self.software_pending = None;
+        self.take_software_frame();
         self.software_source = None;
         self.native_source = Some(id);
+        self.native_publication = self.gpu.publication();
         self.video_base = None;
         self.stats.presentations = serial;
         Ok(())
@@ -2832,6 +2859,8 @@ impl<P: Presenter> Surfaces<P> {
         let Some(extent) = self.base_extent() else {
             return Ok(false);
         };
+        let whole = whole
+            || (self.native_source.is_some() && self.native_publication != self.gpu.publication());
         let damage = if whole {
             Region::whole(extent)
         } else {
@@ -2844,6 +2873,7 @@ impl<P: Presenter> Surfaces<P> {
             self.gpu
                 .present(&front, damage, serial, video, windows)
                 .map_err(|error| error.to_string())?;
+            self.native_publication = self.gpu.publication();
         } else if let Some(id) = self.software_source {
             let s = &self.surfaces[&id];
             self.stats.copied_bytes += self.gpu.publish_software(
@@ -2877,8 +2907,13 @@ impl<P: Presenter> Surfaces<P> {
     /// and after it has carried the latest window layers.
     #[cfg(feature = "gpu")]
     pub fn output_serial(&self) -> Option<u64> {
-        (!self.windows.unshown && (!self.deferred_presentation || self.frame_mailbox.is_some()))
-            .then_some(self.stats.presentations)
+        let shared = match self.gpu.publication() {
+            Some(current) => {
+                self.native_source.is_some() && self.native_publication == Some(current)
+            }
+            None => !self.deferred_presentation || self.frame_mailbox.is_some(),
+        };
+        (!self.windows.unshown && shared).then_some(self.stats.presentations)
     }
 
     /// Advance guest presentation accounting while retaining the visible frame.
@@ -2895,7 +2930,7 @@ impl<P: Presenter> Surfaces<P> {
             })?;
         // Only a repeated base supersedes pending software work for the base.
         if self.native_source == Some(id) {
-            self.software_pending = None;
+            self.take_software_frame();
         }
         self.stats.presentations = serial;
         Ok(serial)

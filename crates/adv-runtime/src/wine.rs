@@ -28,6 +28,8 @@ mod class;
 mod dmsynth;
 mod fonts;
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
+mod musica;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 pub mod session;
 /// Codec library acceleration on the image-mapping path.
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -185,7 +187,12 @@ pub fn install<B: Backend>(
         completed: crate::graphics::frame_completed,
     };
     adv_drv::media::install(machine)?;
-    adv_drv::install(machine, drive, provider)
+    adv_drv::install(machine, drive, provider)?;
+    let (store, user) = machine
+        .ext
+        .get2_installed_mut::<adv_device::surface::SurfaceStore, adv_nt::native::UserServices>();
+    user.set_frame_flush(store.flush_pending());
+    Ok(())
 }
 
 #[cfg(feature = "gpu")]
@@ -553,7 +560,14 @@ fn d3d9_provider() -> adv_dx::d3d9::SurfaceProvider {
         front_image: |ext, id| ext.get_mut::<Surfaces<Snapshot>>().front_image(id),
 
         repeat: |ext, id| ext.get_mut::<Surfaces<Snapshot>>().repeat_native_frame(id),
-        presentation_serial: |ext| ext.get::<Surfaces<Snapshot>>().output_serial(),
+        presentation_serial: |ext, hwnd, front| {
+            let surfaces = ext.get::<Surfaces<Snapshot>>();
+            let serial = surfaces.output_serial()?;
+            (surfaces.base_source() == Some(front)
+                && adv_drv::user::input::presented_window(ext) == Some(hwnd)
+                && adv_drv::user::is_base_window(ext, hwnd, front))
+            .then_some(serial)
+        },
         vsync: |ext| {
             ext.try_get::<std::sync::Arc<adv_sync::vsync::Vsync>>()
                 .and_then(|vsync| vsync.phase(std::time::Instant::now()))

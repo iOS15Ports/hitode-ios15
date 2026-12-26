@@ -10,7 +10,7 @@ import type { Cleanup, SubtitleOptions } from "./subtitles";
 
 // Persisted per-game settings and browser-only library maintenance fixtures.
 
-export const APP_VERSION = "0.3.4";
+export const APP_VERSION = "0.3.6";
 export const DATA_DIR = "~/Library/Application Support/org.hitode.launcher";
 
 export interface LibraryRoot {
@@ -24,18 +24,6 @@ export const fakeRoots: LibraryRoot[] = [
   { id: "games", path: "~/Games", depth: 2 },
   { id: "adv", path: "~/ADV", depth: 1 },
   { id: "ext", path: "/Volumes/外置硬盘/Games", depth: null },
-];
-
-export interface SentReport {
-  id: string;
-  gameId: string;
-  date: string;
-  kind: string;
-}
-
-export const fakeReports: SentReport[] = [
-  { id: "r1", gameId: "g1", date: "10 月 3 日", kind: "无法启动" },
-  { id: "r2", gameId: "g2", date: "9 月 21 日", kind: "性能问题" },
 ];
 
 /** What every report sends; mirrors the report screen's list. */

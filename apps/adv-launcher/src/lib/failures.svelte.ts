@@ -6,15 +6,15 @@ import { loadReportContext } from "./report-form.svelte";
 import type { Game } from "./types";
 
 const key = "adv-launcher.failures";
-interface Entry {
+export interface CrashEntry {
   id: string;
   ended: number;
   report: Report;
 }
 
-function read(): Entry[] {
+function read(): CrashEntry[] {
   try {
-    const entries: Entry[] = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const entries: CrashEntry[] = JSON.parse(localStorage.getItem(key) ?? "[]");
     return entries.filter((entry) => entry.report.schema === REPORT_SCHEMA);
   } catch {
     return [];
@@ -25,29 +25,35 @@ function read(): Entry[] {
 // The local game id and wall clock never enter the shared file.
 export const failures = $state({
   entries: read(),
-  pending: new Map<string, number>(),
-  unavailable: new Set<string>(),
   stored: true,
 });
 
-function persist() {
+function persist(entries: CrashEntry[]): boolean {
   try {
-    localStorage.setItem(key, JSON.stringify(failures.entries));
-    failures.stored = true;
+    localStorage.setItem(key, JSON.stringify(entries));
+    return true;
   } catch {
-    failures.stored = false;
+    return false;
   }
 }
 
-export function clearFailures() {
-  failures.entries = [];
-  persist();
+export function deleteFailures(target: CrashEntry | "all"): boolean {
+  // Match the selected crash, not a later one from the same game.
+  const remaining = target === "all" ? [] : failures.entries.filter(
+    (entry) => entry.id !== target.id || entry.ended !== target.ended,
+  );
+  if (!persist(remaining)) return false;
+  failures.entries = remaining;
+  failures.stored = true;
+  return true;
 }
 
-export async function captureFailure(game: Game, summary: RunSummary) {
+const pending = new Map<string, number>();
+
+export async function captureFailure(game: Game, summary: RunSummary): Promise<CrashEntry | undefined> {
   const id = game.id;
   const ended = Date.now();
-  failures.pending = new Map(failures.pending).set(id, ended);
+  pending.set(id, ended);
   try {
     const ctx = await loadReportContext(game, summary, device.touch);
     const report = buildReport(ctx.base, {
@@ -57,17 +63,14 @@ export async function captureFailure(game: Game, summary: RunSummary) {
       hang: ctx.hang, diagnostics: ctx.diagnostics, perf: ctx.perf, apiGaps: ctx.apiGaps,
     });
     const json = await call<string>("report_json", { report }, JSON.stringify(report));
-    if (failures.pending.get(id) !== ended) return;
-    failures.entries = [{ id, ended, report: JSON.parse(json) }, ...failures.entries.filter((entry) => entry.id !== id)];
-    failures.unavailable.delete(id);
-    persist();
+    if (pending.get(id) !== ended) return;
+    const entry: CrashEntry = { id, ended, report: JSON.parse(json) };
+    failures.entries = [entry, ...failures.entries.filter((item) => item.id !== id)];
+    failures.stored = persist(failures.entries);
+    return entry;
   } catch {
-    if (failures.pending.get(id) === ended) failures.unavailable.add(id);
+    return undefined;
   } finally {
-    if (failures.pending.get(id) === ended) {
-      const pending = new Map(failures.pending);
-      pending.delete(id);
-      failures.pending = pending;
-    }
+    if (pending.get(id) === ended) pending.delete(id);
   }
 }
