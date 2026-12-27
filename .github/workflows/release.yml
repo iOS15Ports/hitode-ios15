@@ -318,9 +318,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Formal release title rule: v<version> only, no Chinese / no -clean; notes may be Chinese.
           version="${TAG#v}"
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "v$version" # formal release title rule: v<version> only, no Chinese / no -clean; notes may be Chinese --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP"/release/*
+            --title "v$version" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP"/release/*
           check="$RUNNER_TEMP/check"
           mkdir -p "$check"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$check"
