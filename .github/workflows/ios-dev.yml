@@ -1,7 +1,7 @@
 # dev 滚动包：push 到 dev 分支（或手动触发）自动构建 iOS 巨魔版 IPA，
 # 覆盖发布到固定 tag `dev` 的 prerelease，下载链接固定：
 #   https://github.com/icey9527/hitode-ios15/releases/download/dev/Hitode-dev.ipa
-# 正式版才发版本号 release（vX.Y.Z.N，无 clean 后缀）；日常测试包只走这里。
+# 正式版才发版本号 release（vX.Y.Z.N，无 clean 后缀）；正式版标题只用 v<版本号>，不带中文/后缀，更新说明可用中文。日常测试包只走这里。
 name: iOS dev build
 
 on:
