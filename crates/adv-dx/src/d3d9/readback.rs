@@ -68,7 +68,7 @@ pub(super) fn create_offscreen(
     }
     if !matches!(pool, 0 | 2 | 3) || !format::cpu_surface(format) || !shared.is_null() {
         let reason = if !format::cpu_surface(format) {
-            "pixel format is unsupported (supported: 21/22/23/26/28; DEFAULT: 21/22/23/26)"
+            "pixel format is unsupported (supported: 20/21/22/23/26/28; DEFAULT: 20/21/22/23/26)"
         } else {
             "pool or shared-handle combination is unsupported (supported: DEFAULT/SYSTEMMEM/SCRATCH)"
         };

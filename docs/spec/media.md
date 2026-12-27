@@ -327,7 +327,7 @@ Before stopping a guest source that feeds a DMO, wake the host waits and begin f
 
 ### MEDIA-VIDEO-1 Window state
 
-**Rule**: Connected built-in video renderers MUST preserve guest Owner, child styles, position, visibility, AutoShow, and cursor state. Invalid inputs MUST leave window state unchanged.
+**Rule**: Connected built-in video renderers MUST preserve guest Owner, child styles, position, visibility, AutoShow, and cursor state. Embedded windows MUST record the `SetWindowForeground` focus flag without changing focus or presentation. Invalid inputs MUST leave window state unchanged.
 **Verification**: Test
 
 ### MEDIA-VIDEO-2 Geometry and outputs

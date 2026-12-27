@@ -166,7 +166,12 @@ fn invalid_rectangles_and_automation_booleans_do_not_change_state() {
         );
         assert_eq!(m.ext.get::<State>().graphs[&graph].video, before);
     }
-    for method in ["put_AutoShow", "put_Visible", "HideCursor"] {
+    for method in [
+        "put_AutoShow",
+        "put_Visible",
+        "HideCursor",
+        "SetWindowForeground",
+    ] {
         for value in [1, 2, 0x8000_0000] {
             args(&mut m, &[graph, value]);
             assert_eq!(
@@ -197,6 +202,29 @@ fn invalid_rectangles_and_automation_booleans_do_not_change_state() {
             E_INVALIDARG
         );
         assert_eq!(m.ext.get::<State>().graphs[&graph].video, before);
+    }
+}
+
+#[test]
+// spec: MEDIA-VIDEO-1
+fn embedded_foreground_only_records_the_focus_request() {
+    let mut machine = tests::machine();
+    let graph = graph(&mut machine);
+    provider(&mut machine, true);
+    let mut expected = WindowState::default();
+    for foreground in [true, false] {
+        args(&mut machine, &[graph, bool_word(foreground)]);
+        assert_eq!(
+            window_call(
+                &mut tests::env(&mut machine),
+                graph,
+                "SetWindowForeground",
+                &info()
+            ),
+            S_OK
+        );
+        expected.foreground = foreground;
+        assert_eq!(machine.ext.get::<State>().graphs[&graph].video, expected);
     }
 }
 

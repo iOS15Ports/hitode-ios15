@@ -884,7 +884,7 @@ fn each_color_format_probe_matches_default_pool_creation() {
     // Compare independent COM calls, including a depth and an unsupported
     // color format. The expected answer may depend on the backend.
     for format in [
-        21, 22, 23, 26, 28, L8, DXT1, DXT2, DXT3, DXT4, DXT5, 75, 113,
+        20, 21, 22, 23, 26, 28, L8, DXT1, DXT2, DXT3, DXT4, DXT5, 75, 113,
     ] {
         for (kind, usage) in [
             (1, 0),
@@ -901,6 +901,9 @@ fn each_color_format_probe_matches_default_pool_creation() {
                 &[f.factory, 0, 1, 22, usage, kind, format],
             );
             let advertised = f.finish(query);
+            if format == 20 {
+                assert_eq!(advertised, 0, "R8G8B8 kind={kind} usage={usage}");
+            }
             let create = match (kind, usage) {
                 (1, 0) => f.call(
                     "IDirect3DDevice9::CreateOffscreenPlainSurface",
@@ -932,6 +935,42 @@ fn each_color_format_probe_matches_default_pool_creation() {
             }
         }
     }
+}
+
+// spec: GFX-CAP-1, GFX-COPY-4
+#[test]
+fn r8g8b8_clear_and_fill_read_back_as_packed_bgr() {
+    let mut fixture = Fixture::new();
+    let device = fixture.device;
+    let target = fixture.render_target(3, 2, 20);
+    let system = fixture.surface(3, 2, 20, 2);
+    fixture.okay("IDirect3DDevice9::SetRenderTarget", &[device, 0, target]);
+    fixture.okay(
+        "IDirect3DDevice9::Clear",
+        &[device, 0, 0, 1, 0x00123456, 0, 0],
+    );
+    let rect = fixture.packet([1i32, 1, 2, 2]);
+    fixture.okay(
+        "IDirect3DDevice9::ColorFill",
+        &[device, target, rect, 0x80abcdef],
+    );
+    let image = fixture.image(target);
+    assert_eq!(image.alpha_mode(), adv_device::gpu::AlphaMode::Opaque);
+    let mut expected = [0x56, 0x34, 0x12, 255].repeat(6);
+    expected[16..19].copy_from_slice(&[0xef, 0xcd, 0xab]);
+    assert_eq!(fixture.pixels(&image), expected);
+    fixture.okay(
+        "IDirect3DDevice9::GetRenderTargetData",
+        &[device, target, system],
+    );
+    let locked = fixture.lock(system, 0, 0x10);
+    assert_eq!(locked.Pitch, 9);
+    let mut bytes = [0; 18];
+    fixture.m.cpu.read(locked.pBits, &mut bytes).unwrap();
+    let mut packed = [0x56, 0x34, 0x12].repeat(6);
+    packed[12..15].copy_from_slice(&[0xef, 0xcd, 0xab]);
+    assert_eq!(bytes.as_slice(), packed);
+    fixture.okay("IDirect3DSurface9::UnlockRect", &[system]);
 }
 
 // spec: GFX-RES-1, GFX-COPY-1

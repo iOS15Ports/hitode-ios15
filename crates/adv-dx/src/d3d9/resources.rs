@@ -689,7 +689,7 @@ pub(super) fn create_texture(
         || (pool < 2 && backing.is_none())
     {
         let reason = if !format::is_supported_texture(format) {
-            "pixel format is unsupported (supported: 21/22/23/26/28/50/DXT1-DXT5)"
+            "pixel format is unsupported (supported: 20/21/22/23/26/28/50/DXT1-DXT5)"
         } else if usage & 1 != 0 && backing.is_none() {
             "render-target format is unavailable"
         } else {

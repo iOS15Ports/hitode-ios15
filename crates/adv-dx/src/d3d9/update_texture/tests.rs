@@ -816,12 +816,17 @@ fn updated_render_target_texture_is_visible_to_get_render_target_data() {
 // spec: DEV-UPDATE-2
 fn successive_sizes_formats_and_mip_chains_keep_original_shadow_and_gpu_pixels() {
     let mut f = Fixture::new();
-    for (width, height, levels, format) in
-        [(16, 8, 1, 22), (4, 2, 3, 26), (2, 2, 1, 21), (16, 8, 5, 22)]
-    {
+    for (width, height, levels, format) in [
+        (16, 8, 1, 22),
+        (4, 2, 3, 26),
+        (3, 2, 2, 20),
+        (2, 2, 1, 21),
+        (16, 8, 5, 22),
+    ] {
         let source = f.texture(width, height, levels, 2, format);
         let destination = f.texture(width, height, levels, 0, format);
         let (raw, bgra) = match format {
+            20 => (vec![9, 8, 7], vec![9, 8, 7, 255]),
             26 => (vec![0x23, 0x81], vec![51, 34, 17, 136]),
             22 => (vec![1, 2, 3, 4], vec![1, 2, 3, 255]),
             _ => (vec![5, 6, 7, 8], vec![5, 6, 7, 8]),

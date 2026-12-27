@@ -150,7 +150,7 @@ fn stretch_body(
     if !format::convertible(src.desc.Format, dst.desc.Format) {
         return unavailable(
             env,
-            "color blits support 21/22 and same-format 23; other format conversions are unavailable",
+            "color blits support 20/21/22 and same-format 23; other format conversions are unavailable",
         );
     }
     if dst.desc.Usage == 0 && src.desc.Usage != 0 {

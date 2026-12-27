@@ -69,6 +69,7 @@ pub(crate) struct WindowState {
     pub destination: Option<Rect>,
     pub visible: bool,
     pub auto_show: bool,
+    pub foreground: bool,
     pub hide_cursor: bool,
     pub border_color: u32,
 }
@@ -84,6 +85,7 @@ impl Default for WindowState {
             destination: None,
             visible: false,
             auto_show: true,
+            foreground: false,
             hide_cursor: false,
             border_color: 0,
         }
@@ -790,6 +792,13 @@ fn window_call(env: &mut Env<'_>, graph: u32, method: &str, info: &VideoInfo) ->
             update(env, graph, |w| w.style_ex = value)
         }
         "get_WindowStyleEx" => get_word(env, graph, |w| w.style_ex),
+        "SetWindowForeground" => {
+            let Some(foreground) = oa_bool(value) else {
+                return E_INVALIDARG;
+            };
+            state(env).graphs.get_mut(&graph).unwrap().video.foreground = foreground;
+            S_OK
+        }
         "put_AutoShow" | "put_Visible" | "HideCursor" => {
             let Some(value) = oa_bool(value) else {
                 return E_INVALIDARG;

@@ -548,6 +548,8 @@ A disabled color operation or an unbound texture selected by the first color arg
 
 Plain surfaces with native texels stage dirty regions in packed rows. An outstanding upload MUST NOT require a copy of the entire CPU baseline to update a smaller region. Pending uploads MUST retain immutable pixels through GPU completion. Whole tiles may share immutable rows from up to 16 retained uploads per surface for the next CPU comparison. A partial tile update MUST preserve the baseline outside the lock. Retained staging capacity for these comparisons MUST stay within twice the total size of the covered tiles, counting edge tiles at full size.
 
+R8G8B8 textures, plain surfaces and render targets MUST expose three BGR bytes per guest pixel. Uploads MUST expand to opaque BGRA8 and readback MUST discard alpha.
+
 R5G6B5 render targets MUST retain 5/6/5 precision for GPU sampling and CPU readback. Clear and ColorFill MUST truncate the same channel bits. Capability checks and creation require backing that supports rendering, blending and filtered sampling.
 
 ### GFX-STATE-1 Neutral fixed state

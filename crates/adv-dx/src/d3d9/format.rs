@@ -21,6 +21,7 @@ pub(super) const DXT5: u32 = u32::from_le_bytes(*b"DXT5");
 #[derive(Clone, Copy)]
 enum Layout {
     Texel(TexelFormat),
+    Rgb24,
     Luminance,
     Block(adv_gpu::Format, u32),
 }
@@ -29,6 +30,7 @@ fn layout(format: u32) -> Option<Layout> {
     use Layout::*;
     use TexelFormat::*;
     Some(match format {
+        20 => Rgb24,
         21 => Texel(Bgra8),
         22 => Texel(Bgrx8),
         23 => Texel(B5g6r5),
@@ -63,6 +65,7 @@ pub(super) fn is_compressed(format: u32) -> bool {
 pub(super) fn bytes(format: u32) -> Option<u32> {
     match layout(format)? {
         Layout::Texel(t) => Some(t.bytes()),
+        Layout::Rgb24 => Some(3),
         Layout::Luminance => Some(1),
         Layout::Block(..) => None,
     }
@@ -70,20 +73,21 @@ pub(super) fn bytes(format: u32) -> Option<u32> {
 
 pub(super) fn alpha_mode(format: u32) -> AlphaMode {
     match layout(format) {
-        Some(Layout::Texel(TexelFormat::Bgrx8 | TexelFormat::B5g6r5) | Layout::Luminance) => {
-            AlphaMode::Opaque
-        }
+        Some(
+            Layout::Texel(TexelFormat::Bgrx8 | TexelFormat::B5g6r5)
+            | Layout::Rgb24
+            | Layout::Luminance,
+        ) => AlphaMode::Opaque,
         _ => AlphaMode::Stored,
     }
 }
 
-// Only the two 32-bit color layouts may convert to one another.
 fn target_encoding(format: u32) -> Option<TexelFormat> {
     use TexelFormat::*;
-    match texel(format)? {
-        Bgra8 | Bgrx8 => Some(Bgra8),
-        B5g6r5 => Some(B5g6r5),
-        Bgra4 | A8 => None,
+    match layout(format)? {
+        Layout::Rgb24 | Layout::Texel(Bgra8 | Bgrx8) => Some(Bgra8),
+        Layout::Texel(B5g6r5) => Some(B5g6r5),
+        _ => None,
     }
 }
 
@@ -96,7 +100,7 @@ pub(super) fn is_supported_texture(format: u32) -> bool {
 }
 
 pub(super) fn cpu_surface(format: u32) -> bool {
-    texel(format).is_some()
+    matches!(layout(format), Some(Layout::Texel(_) | Layout::Rgb24))
 }
 
 #[derive(Clone, Copy)]
@@ -135,7 +139,10 @@ pub(super) fn storage(gpu: &Gpu, format: u32, usage: Usage) -> Option<Storage> {
         Usage::RenderTarget => target_encoding(format).filter(|&t| gpu.supports_color_target(t))?,
         Usage::Plain => {
             // Plain surfaces expose packed lock bytes over an expanded image.
-            if texel(format)? == A8 || !gpu.supports_color_target(Bgra8) {
+            if !cpu_surface(format)
+                || texel(format) == Some(A8)
+                || !gpu.supports_color_target(Bgra8)
+            {
                 return None;
             }
             Bgra8
@@ -479,6 +486,11 @@ pub(super) fn upload(
     for src in pixels.chunks(pitch as usize).take(height as usize) {
         let src = &src[..row as usize];
         match layout {
+            Layout::Rgb24 => {
+                for &[blue, green, red] in src.as_chunks::<3>().0 {
+                    output.extend_from_slice(&[blue, green, red, 255]);
+                }
+            }
             Layout::Luminance => {
                 for &l in src {
                     output.extend_from_slice(&[l, l, l, 255]);
@@ -530,7 +542,10 @@ pub(super) fn clear_color(target: &Target, color: u32) -> [f64; 4] {
         let [r, g, b] = rgb565(color.to_le_bytes()).map(f64::from);
         [r / 31., g / 63., b / 31., 1.]
     } else {
-        let [b, g, r, a] = color.to_le_bytes();
+        let [b, g, r, mut a] = color.to_le_bytes();
+        if target.extra_colors().is_empty() && target.image.alpha_mode() == AlphaMode::Opaque {
+            a = 255;
+        }
         [r, g, b, a].map(|value| f64::from(value) / 255.)
     }
 }
@@ -554,12 +569,14 @@ fn pack4444([b, g, r, a]: [u8; 4]) -> [u8; 2] {
 pub(super) fn pack(format: u32, color: u32) -> Option<Vec<u8>> {
     use TexelFormat::*;
     let p = color.to_le_bytes();
-    Some(match texel(format)? {
-        Bgra8 => p.to_vec(),
-        Bgrx8 => (color | 0xff000000).to_le_bytes().to_vec(),
-        B5g6r5 => pack565(p).to_vec(),
-        Bgra4 => pack4444(p).to_vec(),
-        A8 => vec![p[3]],
+    Some(match layout(format)? {
+        Layout::Rgb24 => p[..3].to_vec(),
+        Layout::Texel(Bgra8) => p.to_vec(),
+        Layout::Texel(Bgrx8) => (color | 0xff000000).to_le_bytes().to_vec(),
+        Layout::Texel(B5g6r5) => pack565(p).to_vec(),
+        Layout::Texel(Bgra4) => pack4444(p).to_vec(),
+        Layout::Texel(A8) => vec![p[3]],
+        Layout::Luminance | Layout::Block(..) => return None,
     })
 }
 
@@ -571,6 +588,7 @@ pub(super) fn readback(format: u32, pixels: Vec<u8>) -> Option<Vec<u8>> {
         return None;
     }
     Some(match layout(format)? {
+        Layout::Rgb24 => bgra.iter().flat_map(|pixel| &pixel[..3]).copied().collect(),
         Layout::Texel(Bgra8 | Bgrx8) => pixels,
         Layout::Texel(A8) => bgra.iter().map(|p| p[3]).collect(),
         Layout::Luminance => bgra.iter().map(|p| p[0]).collect(),
@@ -660,6 +678,20 @@ mod tests {
         assert_eq!(&expanded[0x0841 * 4..0x0841 * 4 + 4], &[8, 8, 8, 255]);
         assert_eq!(readback(23, expanded).unwrap(), packed);
         assert_eq!(length(23, 3, 2), Some(12));
+    }
+
+    // spec: GFX-COPY-4
+    #[test]
+    fn r8g8b8_expands_pitched_bgr_rows_and_discards_readback_alpha() {
+        assert_eq!(length(20, 3, 2), Some(18));
+        assert_eq!(offset(20, 9, 2, 1), Some(15));
+        assert_eq!(pack(20, 0x12345678).unwrap(), [0x78, 0x56, 0x34]);
+        let (mut expanded, pitch) = upload(20, vec![1, 2, 3, 99, 4, 5, 6], 4, 1, 2).unwrap();
+        assert_eq!(pitch, 4);
+        assert_eq!(expanded, [1, 2, 3, 255, 4, 5, 6, 255]);
+        expanded[3] = 0;
+        assert_eq!(readback(20, expanded).unwrap(), [1, 2, 3, 4, 5, 6]);
+        assert!(upload(20, vec![0; 6], 4, 1, 2).is_none());
     }
 
     // spec: GFX-SAMPLER-5
