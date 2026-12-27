@@ -1,0 +1,180 @@
+# dev 滚动包：push 到 dev 分支（或手动触发）自动构建 iOS 巨魔版 IPA，
+# 覆盖发布到固定 tag `dev` 的 prerelease，下载链接固定：
+#   https://github.com/icey9527/hitode-ios15/releases/download/dev/Hitode-dev.ipa
+# 正式版才发版本号 release（vX.Y.Z.N，无 clean 后缀）；日常测试包只走这里。
+name: iOS dev build
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-dev-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_LTO: fat
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  XCODE: /Applications/Xcode_26.6.app
+
+jobs:
+  ios:
+    name: iOS dev (TrollStore)
+    runs-on: macos-26-intel
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: hitode-cargo-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: hitode-cargo-${{ runner.arch }}-
+      - name: Restore target cache
+        id: target-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/aarch64-apple-ios
+            target/ios-ffmpeg
+            target/release
+          key: hitode-target-ios-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: hitode-target-ios-${{ runner.arch }}-
+      - name: Restore pnpm cache
+        id: pnpm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: hitode-pnpm-${{ runner.arch }}-${{ hashFiles('apps/adv-launcher/pnpm-lock.yaml') }}
+          restore-keys: hitode-pnpm-${{ runner.arch }}-
+
+      - name: Install toolchains
+        run: |
+          sudo xcode-select --switch "$XCODE"
+          xcodebuild -version
+          echo "LIBCLANG_PATH=$(dirname "$(dirname "$(xcrun --find clang)")")/lib" >> "$GITHUB_ENV"
+          rustup toolchain install --no-self-update
+          rustup target add aarch64-apple-ios
+          rustc --version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Install the launcher's packages
+        run: |
+          npm install --global "$(node --print "require('./apps/adv-launcher/package.json').packageManager")"
+          pnpm --dir apps/adv-launcher install --frozen-lockfile
+      - name: Fetch the pinned Wine build
+        run: |
+          mkdir -p "$RUNNER_TEMP/wine"
+          python3 tools/release/fetch_wine.py "$RUNNER_TEMP/wine"
+          echo "ADV_WINE_DIST=$RUNNER_TEMP/wine/wine11-sse-strip" >> "$GITHUB_ENV"
+
+      - name: Build the iOS app
+        run: |
+          python3 apps/adv-launcher/scripts/icons.py
+          python3 tools/macos/build.py --ios
+          cd apps/adv-launcher
+          PATH="$GITHUB_WORKSPACE/target/ios-ffmpeg/bin:$PATH" pnpm tauri ios build --ci --no-sign
+          cp src-tauri/gen/apple/build/arm64/Hitode.ipa "$RUNNER_TEMP/Hitode-unsigned.ipa"
+
+      - name: Stamp an increasing dev version
+        # TrollStore 同版本覆盖安装会继续跑旧二进制（已实机验证），所以
+        # 每次 dev 构建把版本号写成 <上游版本>.<run_number>，保证递增。
+        run: |
+          base=$(node --print "require('./apps/adv-launcher/package.json').version")
+          version="$base.${{ github.run_number }}"
+          echo "DEV_VERSION=$version" >> "$GITHUB_ENV"
+          echo "BASE_VERSION=$base" >> "$GITHUB_ENV"
+          python3 - "$RUNNER_TEMP/Hitode-unsigned.ipa" "$version" <<'PY'
+          import plistlib, subprocess, sys, tempfile
+          from pathlib import Path
+          ipa, version = Path(sys.argv[1]), sys.argv[2]
+          with tempfile.TemporaryDirectory() as td:
+              root = Path(td)
+              subprocess.run(['ditto', '-x', '-k', str(ipa), str(root)], check=True)
+              plist_path = root / 'Payload/Hitode.app/Info.plist'
+              info = plistlib.loads(plist_path.read_bytes())
+              info['CFBundleShortVersionString'] = version
+              info['CFBundleVersion'] = version
+              plist_path.write_bytes(plistlib.dumps(info))
+              staged = root / 'stamped.ipa'
+              subprocess.run(['ditto', '-c', '-k', '--keepParent',
+                              str(root / 'Payload'), str(staged)], check=True)
+              staged.replace(ipa)
+          print('stamped', version)
+          PY
+
+      - name: Sign the TrollStore IPA
+        run: |
+          brew install ldid
+          mkdir -p "$RUNNER_TEMP/dist"
+          python3 tools/ios/sign_ipa.py --trollstore \
+            "$RUNNER_TEMP/Hitode-unsigned.ipa" "$RUNNER_TEMP/dist/Hitode-dev.ipa"
+          ls -l "$RUNNER_TEMP/dist/Hitode-dev.ipa"
+      - name: Scan the package for private data
+        run: python3 tools/privacy/scan.py --artifacts "$RUNNER_TEMP/dist/Hitode-dev.ipa"
+
+      - name: Save cargo cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: Save target cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/aarch64-apple-ios
+            target/ios-ffmpeg
+            target/release
+          key: ${{ steps.target-cache.outputs.cache-primary-key }}
+      - name: Save pnpm cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
+
+      - name: Remove stale dev assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for asset in $(gh release view dev -R "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name' 2>/dev/null || true); do
+            if [ "$asset" != "Hitode-dev.ipa" ]; then
+              gh release delete-asset dev "$asset" -R "$GITHUB_REPOSITORY" --yes
+            fi
+          done
+      - name: Publish dev prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev
+          name: Hitode dev (iPadOS 15.5)
+          prerelease: true
+          make_latest: false
+          target_commitish: ${{ github.sha }}
+          files: ${{ runner.temp }}/dist/Hitode-dev.ipa
+          body: |
+            基于上游 v${{ env.BASE_VERSION }}，适配 iOS / iPadOS 15.5+（巨魔版）。dev 滚动测试包，每次 dev 分支构建覆盖更新本 Release，下载链接固定。构建提交 ${{ github.sha }}，包内版本号 ${{ env.DEV_VERSION }}。
+
+            只提供巨魔版 IPA，导入 TrollStore 后 Open with JIT 启动。应用内检查更新指向本仓库。
+
+            上游原文：https://github.com/hitode-project/hitode/releases/tag/v${{ env.BASE_VERSION }}
