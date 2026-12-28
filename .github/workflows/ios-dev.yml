@@ -53,13 +53,13 @@ jobs:
             target/aarch64-apple-ios
             target/ios-ffmpeg
             target/release
-          key: hitode-target-ios-${{ runner.arch }}-${{ github.sha }}
+          key: hitode-target-ios-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'tools/macos/ffmpeg.json', '.github/workflows/ios-dev.yml') }}
           restore-keys: hitode-target-ios-${{ runner.arch }}-
       - name: Restore pnpm cache
         id: pnpm-cache
         uses: actions/cache/restore@v4
         with:
-          path: ~/.local/share/pnpm/store
+          path: ~/Library/pnpm/store
           key: hitode-pnpm-${{ runner.arch }}-${{ hashFiles('apps/adv-launcher/pnpm-lock.yaml') }}
           restore-keys: hitode-pnpm-${{ runner.arch }}-
 
@@ -120,38 +120,17 @@ jobs:
           PY
 
       - name: Sign the TrollStore IPA
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
         run: |
-          brew install ldid
+          command -v ldid >/dev/null || brew install ldid
           mkdir -p "$RUNNER_TEMP/dist"
           python3 tools/ios/sign_ipa.py --trollstore \
             "$RUNNER_TEMP/Hitode-unsigned.ipa" "$RUNNER_TEMP/dist/Hitode-dev.ipa"
           ls -l "$RUNNER_TEMP/dist/Hitode-dev.ipa"
       - name: Scan the package for private data
         run: python3 tools/privacy/scan.py --artifacts "$RUNNER_TEMP/dist/Hitode-dev.ipa"
-
-      - name: Save cargo cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-      - name: Save target cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            target/aarch64-apple-ios
-            target/ios-ffmpeg
-            target/release
-          key: ${{ steps.target-cache.outputs.cache-primary-key }}
-      - name: Save pnpm cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.local/share/pnpm/store
-          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
 
       - name: Remove stale dev assets
         env:
@@ -178,3 +157,27 @@ jobs:
             只提供巨魔版 IPA，导入 TrollStore 后 Open with JIT 启动。应用内检查更新指向本仓库。
 
             上游原文：https://github.com/hitode-project/hitode/releases/tag/v${{ env.BASE_VERSION }}
+      - name: Save cargo cache
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: Save target cache
+        if: always() && steps.target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/aarch64-apple-ios
+            target/ios-ffmpeg
+            target/release
+          key: ${{ steps.target-cache.outputs.cache-primary-key }}
+      - name: Save pnpm cache
+        if: always() && steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/pnpm/store
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
+
