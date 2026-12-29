@@ -44,6 +44,7 @@ targets:
     info:
       path: adv-launcher_iOS/Info.plist
       properties:
+        CFBundleDisplayName: Hitode-15
         LSRequiresIPhoneOS: true
         CADisableMinimumFrameDurationOnPhone: true
         # iOS 27 advertises the RemotePairing port, which changes at each boot;
