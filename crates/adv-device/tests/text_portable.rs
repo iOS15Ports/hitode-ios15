@@ -2689,6 +2689,84 @@ fn duospace_cjk_substitutes_preserve_fullwidth_punctuation_and_fit_wide_latin() 
     }
 }
 
+// spec: DEV-FONT-11
+#[test]
+fn cjk_charset_music_symbols_take_the_fullwidth_cell() {
+    // The fixture's B glyph advances half an em. Remapping it to the
+    // contour integral and to a musical note stands in for faces that
+    // give those symbols a narrow proportional advance: in a CJK charset
+    // they still occupy the fullwidth DBCS cell, outline included, while
+    // a Latin request keeps the face's own advance.
+    for code in [0x222e, 0x266a] {
+        let bytes = remap_fixture_b(code);
+        let mut text = Text::with_font_directories(&[]);
+        text.add_file_resource(&bytes, true).unwrap();
+        let mut req = font("ADV Resource Fixture");
+        req.height = -24;
+        req.encoding = Encoding::SimplifiedChinese;
+        let g = text
+            .glyph(&req, glyph(Character::Unicode(code), GlyphFormat::Gray8))
+            .unwrap()
+            .metrics;
+        assert_eq!(g.advance_x, 24, "U+{code:04X} advance");
+        assert!(
+            g.origin_x >= 0 && g.origin_x + g.width as i32 <= 24,
+            "U+{code:04X} box [{}, {}] exceeds [0, 24]",
+            g.origin_x,
+            g.origin_x + g.width as i32
+        );
+        req.encoding = Encoding::Latin;
+        let g = text
+            .glyph(&req, glyph(Character::Unicode(code), GlyphFormat::Gray8))
+            .unwrap()
+            .metrics;
+        assert_eq!(g.advance_x, 12, "U+{code:04X} Latin advance");
+    }
+}
+
+/// The single fixture with its B glyph (index 3, half-em advance) remapped
+/// from U+0042 to `code` in every format 4 cmap subtable.
+fn remap_fixture_b(code: u32) -> Vec<u8> {
+    let mut bytes = SINGLE.to_vec();
+    let u16_at = |bytes: &[u8], at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let u32_at = |bytes: &[u8], at: usize| {
+        u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    };
+    let tables = u16_at(&bytes, 4) as usize;
+    let cmap = (0..tables)
+        .map(|i| 12 + i * 16)
+        .find(|&at| &bytes[at..at + 4] == b"cmap")
+        .map(|at| u32_at(&bytes, at + 8) as usize)
+        .expect("fixture has a cmap table");
+    let subtables = u16_at(&bytes, cmap + 2) as usize;
+    for i in 0..subtables {
+        let sub = cmap + u32_at(&bytes, cmap + 4 + i * 8 + 4) as usize;
+        assert_eq!(u16_at(&bytes, sub), 4, "fixture cmap is format 4");
+        let segments = u16_at(&bytes, sub + 6) as usize / 2;
+        let end_codes = sub + 14;
+        let start_codes = end_codes + 2 * segments + 2;
+        let deltas = start_codes + 2 * segments;
+        for segment in 0..segments {
+            // The fixture maps A..B as one segment; shifting it keeps the
+            // B glyph at `code` and the A glyph just below it.
+            if u16_at(&bytes, start_codes + 2 * segment) == 0x41
+                && u16_at(&bytes, end_codes + 2 * segment) == 0x42
+            {
+                let code = code as u16;
+                bytes[start_codes + 2 * segment..start_codes + 2 * segment + 2]
+                    .copy_from_slice(&(code - 1).to_be_bytes());
+                bytes[end_codes + 2 * segment..end_codes + 2 * segment + 2]
+                    .copy_from_slice(&code.to_be_bytes());
+                // Glyph index 3 through the segment delta alone.
+                let delta = (3i32 - i32::from(code)) as i16;
+                bytes[deltas + 2 * segment..deltas + 2 * segment + 2]
+                    .copy_from_slice(&delta.to_be_bytes());
+            }
+        }
+    }
+    bytes
+}
+
 // spec: DEV-FONT-4 DEV-FONT-11
 #[test]
 fn extended_enumeration_keeps_named_substitutes_without_os2_codepage_bits() {
