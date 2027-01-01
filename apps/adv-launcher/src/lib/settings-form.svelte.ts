@@ -88,6 +88,11 @@ export class GameForm {
   #scripts = $state<string[]>([]);
   /** The host's families and those of drive C:'s Fonts folder, offered in the font menus. */
   systemFonts = $state<string[]>([]);
+  /** Drive C:'s Fonts files, whose faces the preview can load. */
+  driveFonts = $state<FontFile[]>([]);
+  /** Preview family names by font file, once `FontFace` has loaded them. */
+  #previewFaces = $state<Record<string, string>>({});
+  #previewLoading = new Set<string>();
   /** Font files the game ships, relative to its program; each start installs them. */
   shippedFonts = $state<FontFile[]>([]);
 
@@ -176,7 +181,10 @@ export class GameForm {
       void Promise.all([
         libraryOnly ? [] : call<FontFile[]>("drive_fonts", {}, []),
         call<string[]>("font_families", { path: null }, []),
-      ]).then(([drive, host]) => this.systemFonts = [...drive.flatMap((f) => f.families), ...host].sort())
+      ]).then(([drive, host]) => {
+        this.driveFonts = drive;
+        this.systemFonts = [...drive.flatMap((f) => f.families), ...host].sort();
+      })
         .catch((e) => this.error = String(e));
       void this.#readFonts();
     } else {
@@ -324,7 +332,44 @@ export class GameForm {
     if (choice.startsWith("font:")) map[family] = choice.slice(5);
   }
 
-  /** CSS font stack previewing a font choice. */
+  /**
+   * CSS font stack previewing a font choice. Imported, shipped and drive
+   * fonts are loaded from their files with `FontFace` — naming the family
+   * alone only reaches fonts the host system has installed, so those
+   * choices previewed as the fallback. Host families keep name lookup.
+   * A collection previews its first face.
+   */
+  previewFamily(choice: string, language = "ja"): string {
+    if (!choice.startsWith("font:")) return GameForm.fontFamily(choice, language);
+    const name = choice.slice(5).toLowerCase();
+    const file = [...this.#foundFiles, ...this.shippedFonts, ...this.driveFonts].find((f) =>
+      [...f.families, ...(f.aliases ?? [])].some((family) => family.toLowerCase() === name));
+    const source = file?.source ?? file?.path;
+    if (!file || !source) return GameForm.fontFamily(choice, language);
+    const loaded = this.#previewFaces[source];
+    if (loaded) return `"${loaded}", ${language === "ja" ? "var(--font-ja)" : "var(--font-ui)"}`;
+    if (inTauri && !this.#previewLoading.has(source)) {
+      this.#previewLoading.add(source);
+      void this.#loadPreview(source);
+    }
+    return GameForm.fontFamily(choice, language);
+  }
+
+  async #loadPreview(source: string): Promise<void> {
+    try {
+      const bytes = await call<ArrayBuffer>("font_preview", { path: source }, new ArrayBuffer(0));
+      if (bytes.byteLength === 0) return;
+      const family = `hitode-preview-${this.#previewLoading.size}-${Math.abs([...source].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7))}`;
+      const face = new FontFace(family, bytes);
+      await face.load();
+      document.fonts.add(face);
+      this.#previewFaces = { ...this.#previewFaces, [source]: family };
+    } catch (error) {
+      console.error("font_preview failed", error);
+    }
+  }
+
+  /** CSS font stack previewing a font choice by family name only. */
   static fontFamily(choice: string, language = "ja"): string {
     const fallback = language === "ja" ? "var(--font-ja)" : "var(--font-ui)";
     if (choice === "serif") return "var(--font-serif-ja)";

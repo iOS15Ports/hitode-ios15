@@ -329,6 +329,7 @@ pub struct Options {
     pub font_families: std::collections::BTreeMap<String, String>,
     pub font_files: Vec<PathBuf>,
     pub font_smoothing: Option<bool>,
+    pub font_gdi_style: bool,
     /// The Windows the game sees and its MIDI bank, checked on `apply_system`.
     system: System,
     row_workers: Option<usize>,
@@ -664,6 +665,7 @@ impl Options {
             font_families: std::collections::BTreeMap::new(),
             font_files: Vec::new(),
             font_smoothing: None,
+            font_gdi_style: false,
             system: System::default(),
             row_workers: None,
             row_batching: true,

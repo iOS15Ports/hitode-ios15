@@ -330,6 +330,8 @@ pub async fn font_families(path: Option<PathBuf>) -> Result<Vec<String>, String>
 #[derive(serde::Serialize)]
 pub struct FontFile {
     path: PathBuf,
+    /// The file itself, for previewing its faces; `path` may be relative.
+    source: PathBuf,
     /// Each face's family as Windows falls back to naming it, in English.
     families: Vec<String>,
     /// The faces' other localized family names, which GDI also matches.
@@ -353,10 +355,38 @@ fn font_file(path: PathBuf) -> FontFile {
     aliases.dedup();
     aliases.retain(|name| !families.contains(name));
     FontFile {
+        source: path.clone(),
         path,
         families,
         aliases,
     }
+}
+
+/// The bytes of a font file, so the settings preview can load its faces
+/// with `FontFace` instead of only naming them. Font files only, capped.
+#[tauri::command]
+pub async fn font_preview(path: PathBuf) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if !matches!(extension.as_deref(), Some("ttf" | "ttc" | "otf" | "otc")) {
+            return Err("not a font file".into());
+        }
+        let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+        if meta.len() > 64 * 1024 * 1024 {
+            return Err("font file too large to preview".into());
+        }
+        if font_file(path.clone()).families.is_empty() {
+            return Err("the file contains no usable font faces".into());
+        }
+        std::fs::read(&path)
+            .map(tauri::ipc::Response::new)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// An imported font file's families, for the settings screen to keep.

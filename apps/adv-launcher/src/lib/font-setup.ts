@@ -1,6 +1,8 @@
 /** A font file imported for one game, with the families it holds. */
 export interface FontFile {
   path: string;
+  /** The file itself for previewing; `path` may be relative to the game. */
+  source?: string;
   /** Each face's family, in English when the font names one. */
   families: string[];
   /** The faces' other localized family names, which Windows also matches. */

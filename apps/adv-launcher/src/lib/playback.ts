@@ -19,6 +19,7 @@ export function playback(gameId: string, exe?: string) {
     toggle: values.ff === "toggle", pauseInBackground: prefs.pauseInBackground,
     discs: setup.discs, fontFiles: setup.fontFiles.map((file) => file.path), fontFamilies,
     smoothing: values.smooth === "game" ? null : values.smooth === "on",
+    gdiStyle: values.fontStyle === "gdi",
     ...(exe ? { exe } : {}),
   };
 }

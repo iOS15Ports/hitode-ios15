@@ -1164,6 +1164,7 @@ fn a_family_override_applies_once() {
         ]
         .into(),
         antialiased: None,
+        gdi_style: false,
     });
     // Font creation already turned a request for the second entry's family
     // into its target; the first entry's target is not replaced again.
@@ -1226,6 +1227,7 @@ fn explicit_choices_match_family_names_as_gdi_does() {
     chosen.set_overrides(Overrides {
         families,
         antialiased: None,
+        gdi_style: false,
     });
     let target = chosen.metrics(&font("ADV Resource Fixture")).unwrap();
     // Fullwidth Latin letters fold case too.
@@ -1256,6 +1258,7 @@ fn chosen_index() -> BTreeMap<String, String> {
         )]
         .into(),
         antialiased: None,
+        gdi_style: false,
     }
     .index()
 }
@@ -1428,6 +1431,7 @@ fn substituted_cjk_baseline_comes_from_the_selected_face() {
     text.set_overrides(Overrides {
         families: [("Missing Japanese Face".into(), direct.face.clone())].into(),
         antialiased: None,
+        gdi_style: false,
     });
     let request = FontRequest {
         face: "Missing Japanese Face".into(),
@@ -1913,6 +1917,7 @@ fn explicit_host_substitution_updates_metrics_and_cached_glyphs() {
     text.set_overrides(Overrides {
         families: [(request.face.clone(), "ADV Collection Two".into())].into(),
         antialiased: Some(false),
+        gdi_style: false,
     });
     assert_eq!(
         text.resolved_character(&request, 66).unwrap().family,
@@ -1988,6 +1993,24 @@ fn host_smoothing_changes_paint_without_changing_outline_requests() {
         );
     }
     assert_eq!(images[0], images[1]);
+}
+
+// spec: DEV-FONT-1
+#[test]
+fn gdi_style_rasterizes_and_toggling_back_restores_the_default() {
+    let (mut text, request) = loaded();
+    let query = glyph(Character::Unicode(65), GlyphFormat::Gray8);
+    let before = text.glyph(&request, query).unwrap();
+    text.set_overrides(Overrides {
+        gdi_style: true,
+        ..Overrides::default()
+    });
+    let gdi = text.glyph(&request, query).unwrap();
+    assert!(gdi.metrics.width > 0 && gdi.metrics.height > 0);
+    text.set_overrides(Overrides::default());
+    let restored = text.glyph(&request, query).unwrap();
+    assert_eq!(restored.metrics, before.metrics);
+    assert_eq!(restored.data, before.data);
 }
 
 // spec: DEV-FONT-1 DEV-FONT-8 DEV-FONT-9
@@ -2599,6 +2622,7 @@ fn duospace_cjk_substitutes_fit_halfwidth_and_fullwidth_cells() {
     text.set_overrides(Overrides {
         families: BTreeMap::from([("宋体".into(), "ADV Japanese Fixture".into())]),
         antialiased: None,
+        gdi_style: false,
     });
     let mut overridden = font("宋体");
     overridden.height = -24;
@@ -2889,6 +2913,7 @@ fn automatic_replacements_preserve_requested_logical_face_name() {
     text.set_overrides(Overrides {
         families: [("ＭＳ ゴシック".into(), "ADV Resource Fixture".into())].into(),
         antialiased: None,
+        gdi_style: false,
     });
     let mut overridden = font("ＭＳ ゴシック");
     overridden.height = -24;
