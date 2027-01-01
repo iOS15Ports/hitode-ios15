@@ -421,6 +421,7 @@ fn session_options(options: &Options) -> SessionOptions {
         fonts: adv_runtime::FontOverrides {
             families: options.font_families.clone(),
             antialiased: options.font_smoothing,
+            gdi_style: options.font_gdi_style,
         },
         font_files: options.font_files.clone(),
         cdroms: options.cdroms.clone(),

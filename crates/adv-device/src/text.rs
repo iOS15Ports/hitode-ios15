@@ -798,6 +798,9 @@ type Enumerated = (Option<String>, FontEnumeration, Option<&'static str>);
 pub struct Overrides {
     pub families: BTreeMap<String, String>,
     pub antialiased: Option<bool>,
+    /// Grid-fit like Windows GDI grayscale text: strong bytecode hinting
+    /// without preserved linear metrics, instead of the smoother default.
+    pub gdi_style: bool,
 }
 /// Every family name, in each language, of the faces of the font file at
 /// `path`, read as an installed file is; none for a missing or incomplete
@@ -1251,7 +1254,8 @@ impl Text {
     ) -> Result<(Arc<FontRequest>, &portable::Font), TextError> {
         if !self.fonts.contains_key(request) {
             let applied = self.overrides.apply(&self.override_index, request);
-            let font = self.backend.font(&applied)?;
+            let mut font = self.backend.font(&applied)?;
+            font.gdi_style = self.overrides.gdi_style;
             if font.unresolved() && self.unresolved.len() < UNRESOLVED_CAPACITY {
                 let face = applied.face.strip_prefix('@').unwrap_or(&applied.face);
                 self.unresolved.insert(face.to_owned());

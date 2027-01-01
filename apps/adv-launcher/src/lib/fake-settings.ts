@@ -43,6 +43,8 @@ export const CACHE_GB = 2.1;
 /** Per-game settings that can override a global value. */
 export type GameScale = "fit" | "int" | "stretch" | "custom";
 export type GlyphSmoothing = "game" | "on" | "off";
+/** "standard" keeps linear metrics; "gdi" grid-fits like Windows GDI. */
+export type FontStyle = "standard" | "gdi";
 /** "auto", "sans", "serif", or "font:<name>" for a local or imported font. */
 export type FontChoice = string;
 
@@ -52,6 +54,7 @@ export interface GameValues {
   customZoom: number;
   filter: Filter;
   smooth: GlyphSmoothing;
+  fontStyle: FontStyle;
   ff: FastForward;
   gothic: FontChoice;
   mincho: FontChoice;
@@ -63,6 +66,7 @@ export type OverrideKey = keyof GameValues;
 /** Global defaults with no control on the settings screen. */
 export const GAME_DEFAULTS = {
   smooth: "game",
+  fontStyle: "standard",
   gothic: "auto",
   mincho: "auto",
   chinese: "auto",

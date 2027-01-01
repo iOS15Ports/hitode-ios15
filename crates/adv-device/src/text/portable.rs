@@ -2558,7 +2558,12 @@ pub(super) struct Font {
     /// Advances by face, glyph and character: games measure the same text
     /// every frame, and each measurement parses the font's tables.
     advances: Mutex<LruCache<AdvanceKey, f32>>,
-    hints: Mutex<BTreeMap<(ID, bool), HintingInstance>>,
+    /// Hinting instances by face, monochrome and GDI style, pooled so a
+    /// draw checks one out instead of holding the lock: glyphs of one font
+    /// rasterize in parallel, each thread with its own instance.
+    hints: Mutex<BTreeMap<(ID, bool, bool), Vec<HintingInstance>>>,
+    /// Grid-fit like Windows GDI grayscale text; set from the overrides.
+    pub(super) gdi_style: bool,
     #[cfg(target_vendor = "apple")]
     core_fonts: Mutex<BTreeMap<ID, apple::CoreFont>>,
     em: f32,
@@ -2617,6 +2622,7 @@ impl Font {
             resolved: Mutex::default(),
             advances: Mutex::default(),
             hints: Mutex::default(),
+            gdi_style: false,
             #[cfg(target_vendor = "apple")]
             core_fonts: Mutex::default(),
             em,
@@ -3407,19 +3413,31 @@ impl Font {
             if request.hinted {
                 let mono = request.format == GlyphFormat::Monochrome
                     || self.request.quality == Quality::Monochrome;
-                let mut hints = self
+                let key = (face.info.id, mono, self.gdi_style);
+                // Check an instance out of the pool; the lock is never held
+                // across the draw, so threads rasterize in parallel.
+                let pooled = self
                     .hints
                     .lock()
-                    .map_err(|_| TextError::Glyph("font hinter lock poisoned".into()))?;
-                if let std::collections::btree_map::Entry::Vacant(entry) =
-                    hints.entry((face.info.id, mono))
-                {
-                    let hint = HintingInstance::new(
+                    .map_err(|_| TextError::Glyph("font hinter lock poisoned".into()))?
+                    .get_mut(&key)
+                    .and_then(Vec::pop);
+                let hint = match pooled {
+                    Some(hint) => hint,
+                    None => HintingInstance::new(
                         &outlines,
                         Size::new(self.em),
                         &loc,
                         if mono {
                             Target::Mono
+                        } else if self.gdi_style {
+                            // GDI grayscale: bytecode grid-fitting with
+                            // integer advances, no preserved linear metrics.
+                            Target::Smooth {
+                                mode: Default::default(),
+                                symmetric_rendering: true,
+                                preserve_linear_metrics: false,
+                            }
                         } else {
                             Target::Smooth {
                                 mode: Default::default(),
@@ -3428,15 +3446,16 @@ impl Font {
                             }
                         },
                     )
-                    .map_err(|e| TextError::Glyph(format!("font hinting: {e}")))?;
-                    entry.insert(hint);
+                    .map_err(|e| TextError::Glyph(format!("font hinting: {e}")))?,
+                };
+                let drawn = outline.draw(DrawSettings::hinted(&hint, false), &mut pen);
+                if let Ok(mut hints) = self.hints.lock() {
+                    let pool = hints.entry(key).or_default();
+                    if pool.len() < 4 {
+                        pool.push(hint);
+                    }
                 }
-                outline
-                    .draw(
-                        DrawSettings::hinted(&hints[&(face.info.id, mono)], false),
-                        &mut pen,
-                    )
-                    .map_err(|e| TextError::Glyph(format!("glyph outline: {e}")))?;
+                drawn.map_err(|e| TextError::Glyph(format!("glyph outline: {e}")))?;
             } else {
                 outline
                     .draw(DrawSettings::unhinted(Size::new(self.em), &loc), &mut pen)

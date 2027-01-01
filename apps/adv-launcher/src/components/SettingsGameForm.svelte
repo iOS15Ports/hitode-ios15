@@ -249,7 +249,7 @@
                 {#each fonts as f (f.key)}
                   <div class="pvr">
                     <span lang={f.lang} style="font-size: 12px; color: var(--fg3); white-space: nowrap">{f.name}</span>
-                    <span class="pvl" lang={f.lang} style:font-family={GameForm.fontFamily(form.value(f.key), f.lang)}>{f.preview}</span>
+                    <span class="pvl" lang={f.lang} style:font-family={form.previewFamily(form.value(f.key), f.lang)}>{f.preview}</span>
                   </div>
                 {/each}
               </div>
@@ -265,6 +265,19 @@
                   { value: "game", label: t("跟随游戏") },
                   { value: "on", label: t("开") },
                   { value: "off", label: t("关") },
+                ]}
+              />
+            </div>
+            <div class="row" class:ov={form.overridden("fontStyle")}>
+              {@render head("fontStyle", t("字体风格"))}
+              <SettingsSeg
+                variant="sheet"
+                label={t("字体风格")}
+                value={form.value("fontStyle")}
+                onpick={(v) => form.pick("fontStyle", v)}
+                options={[
+                  { value: "standard", label: t("标准") },
+                  { value: "gdi", label: t("GDI 风格") },
                 ]}
               />
             </div>

@@ -313,6 +313,8 @@ pub struct Playback {
     font_files: Vec<std::path::PathBuf>,
     font_families: std::collections::BTreeMap<String, String>,
     smoothing: Option<bool>,
+    #[serde(default)]
+    gdi_style: bool,
     /// Optional one-shot executable (relative to the game folder or absolute)
     /// launched in this game's Wine environment without changing its main exe.
     #[serde(default)]
@@ -519,6 +521,7 @@ impl Playback {
         options.font_files = self.font_files.clone();
         options.font_families = self.font_families.clone();
         options.font_smoothing = self.smoothing;
+        options.font_gdi_style = self.gdi_style;
         Ok(options)
     }
 }
