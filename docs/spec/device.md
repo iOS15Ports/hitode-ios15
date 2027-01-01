@@ -307,7 +307,7 @@ An automatic substitute for a standard Windows family MUST use regular weight fo
 
 ### DEV-FONT-11 Halfwidth and fullwidth CJK substitutes
 
-**Rule**: Automatic substitutes for fixed-ratio CJK Windows families MUST use half-em average and halfwidth advances, full-em fullwidth advances, and fixed-pitch metrics. Mapped glyph outlines MUST fit horizontally within their target advance before synthetic bold, italic, orientation, and caller transforms, centering narrower glyphs without stretching. Exact matches and explicit host overrides MUST keep their own advances and outlines unchanged.
+**Rule**: Automatic substitutes for fixed-ratio CJK Windows families MUST use half-em average and halfwidth advances, full-em fullwidth advances, and fixed-pitch metrics. Mapped glyph outlines MUST fit horizontally within their target advance before synthetic bold, italic, orientation, and caller transforms, centering narrower glyphs without stretching. Exact matches and overrides keep their advances, except U+222E and U+2669–U+266F in CJK or fixed-pitch requests, which MUST take and fit a full-em cell.
 **Verification**: Test
 
 ### DEV-FONT-12 Installed font files

@@ -3082,10 +3082,20 @@ impl Font {
         code: Option<u32>,
         vertical: bool,
     ) -> Option<(f32, f32)> {
-        if !self.duospace || vertical {
+        if vertical {
             return None;
         }
         let code = code.filter(|&code| code != 0)?;
+        // DBCS text puts the contour integral and musical notes in a
+        // fullwidth cell, but some faces give them a narrow proportional
+        // advance, so the next character lands inside their cell. In a CJK
+        // charset or a fixed-pitch request they take the full cell even
+        // when the requested face matched exactly (DEV-FONT-11).
+        let symbol = matches!(code, 0x222e | 0x2669..=0x266f)
+            && (is_cjk_encoding(self.request.encoding) || fixed(&self.request));
+        if !self.duospace && !symbol {
+            return None;
+        }
         if font.charmap().map(code) != Some(glyph) {
             return None;
         }
@@ -3093,7 +3103,7 @@ impl Font {
         let raw = font
             .glyph_metrics(Size::new(self.em), &loc)
             .advance_width(glyph)?;
-        let full = duospace_fullwidth(code, raw, self.em);
+        let full = symbol || duospace_fullwidth(code, raw, self.em);
         let cell_width = (self.em * if full { 1.0 } else { 0.5 } * self.xscale).round();
         Some((raw * self.xscale, cell_width))
     }
