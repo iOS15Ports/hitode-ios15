@@ -28,6 +28,7 @@ import java.net.Inet4Address
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import android.os.Bundle
 import android.os.Environment
@@ -48,6 +49,7 @@ import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.BackEventCompat
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
@@ -205,11 +207,27 @@ class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            acceptPairingLink(intent)
+        }
         applyGameBars()
         applyPreferredRefreshRate()
         displayManager?.registerDisplayListener(displayListener, mainHandler)
         inputManager?.registerInputDeviceListener(gamepadListener, mainHandler)
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        acceptPairingLink(intent)
+    }
+
+    private fun acceptPairingLink(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW) return
+        val uri = intent.dataString ?: return
+        if (org.hitode.storage.isPairingUri(uri)) nativePairingLink(uri)
+    }
+
+    private external fun nativePairingLink(uri: String)
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
@@ -633,6 +651,21 @@ class MainActivity : TauriActivity() {
 
     fun cryptCredentials(scope: String, data: ByteArray, encrypt: Boolean): ByteArray? =
         DeviceCredentials.crypt(scope, data, encrypt)
+
+    private val ankiPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        ankiAnswers.offer(it)
+    }
+
+    /** Runs on a native worker, which waits for the player's answer. */
+    fun anki(note: String?): String {
+        if (note != null) return AnkiDroid.add(this, JSONObject(note))
+        if (AnkiDroid.status(this) == "permission") {
+            ankiAnswers.clear()
+            mainHandler.post { ankiPermission.launch(AnkiDroid.PERMISSION) }
+            ankiAnswers.take()
+        }
+        return AnkiDroid.status(this)
+    }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         val tracked = trackedGamepads[event.deviceId]
@@ -1208,6 +1241,9 @@ class MainActivity : TauriActivity() {
     companion object {
         private const val LAN_NSD_SERVICE_TYPE = "_hitode-sync._tcp"
         private const val LEGACY_RESOLVE_TIMEOUT_MS = 1500L
+
+        // Outlives an activity that is recreated while the question is open.
+        private val ankiAnswers = LinkedBlockingQueue<Boolean>()
     }
 
     external fun nativeScreen(

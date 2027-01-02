@@ -111,6 +111,26 @@ fn kill(store: Store) {
     std::mem::forget(store);
 }
 
+// spec: WINE-SYS-12, HOST-NET-1
+#[test]
+fn equivalent_names_read_the_original_server_path() {
+    let f = Fixture::new("unicode");
+    let names = [("ハ\u{309a}.png", "パ.PNG"), ("ガ.png", "カ\u{3099}.PNG")];
+    for (stored, _) in names {
+        f.put(stored, 1, stored.as_bytes().to_vec());
+    }
+    let store = f.open(u64::MAX);
+    store.update(&f.listing()).unwrap();
+    for (stored, requested) in names {
+        let found = crate::path::entry(store.root(), requested).unwrap();
+        assert_eq!(found, stored);
+        assert_eq!(
+            f.read(&store, found.to_str().unwrap(), 0, stored.len()),
+            stored.as_bytes()
+        );
+    }
+}
+
 // spec: HOST-NET-1
 #[test]
 fn reads_fetch_only_what_they_touch_and_survive_reopening() {
@@ -1166,4 +1186,84 @@ fn held_files_stay_the_version_that_is_here() {
     assert!(!is_remote(&f.path("1.sav")));
     assert_eq!(std::fs::read(f.path("1.sav")).unwrap(), pattern(1, 100));
     assert_eq!(store.taken()["1.sav"].as_ref().unwrap().modified, 1);
+}
+
+// spec: HOST-NET-2, HOST-NET-3, HOST-NET-4, HOST-NET-17
+#[test]
+fn batches_resume_only_missing_blocks_and_preserve_local_edits() {
+    let f = Fixture::new("batch-resume");
+    let mut entries = Vec::new();
+    for i in 0..257 {
+        let name = format!("voice/{i}.ogg");
+        f.put(&name, 7, pattern(i as u8, 257));
+    }
+    f.put("game.exe", 7, pattern(0, 200));
+    f.put("large.bin", 7, pattern(1, 3 * MB + 1));
+    entries.extend(f.listing());
+    entries.sort_by_key(|e| (e.version.size, e.path.clone()));
+    let store = f.open(0);
+    store.update(&entries).unwrap();
+    store.prepare(|_| true).unwrap();
+    let mut seen = HashSet::new();
+    let mut requests = 0;
+    let mut batch = |parts: &[DownloadRange<'_>]| {
+        requests += 1;
+        assert!(parts.len() <= 128);
+        let mut bytes = Vec::new();
+        let files = lock(&f.server.files);
+        for part in parts {
+            assert_ne!(part.path, "game.exe");
+            assert_ne!(part.path, "voice/99.ogg");
+            let (version, data) = files.get(part.path).unwrap();
+            assert_eq!(*version, *part.version);
+            let at = part.offset as usize;
+            for offset in (at..at + part.length as usize).step_by(BLOCK as usize) {
+                assert!(seen.insert((part.path.to_owned(), offset)));
+            }
+            bytes.extend(&data[at..at + part.length as usize]);
+        }
+        assert!(bytes.len() <= MB);
+        Ok(bytes)
+    };
+    let path = f.path("voice/99.ogg");
+    store.cut(&store.of_path(&path).unwrap()).unwrap();
+    std::fs::write(&path, b"local change").unwrap();
+    let result = store.download_batches(128, &mut batch, |done| done == 200);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert!(store.kept());
+    assert_eq!(store.status().cached, 200 + 128 * 257);
+    drop(store);
+    let store = f.open(0);
+    assert!(store.kept());
+    assert!(!store.has(|_| true));
+    store.download_batches(128, &mut batch, |_| true).unwrap();
+    assert!(requests <= 6);
+    assert!(store.has(|_| true));
+    assert_eq!(std::fs::read(&path).unwrap(), b"local change");
+    assert_eq!(
+        std::fs::read(f.path("large.bin")).unwrap(),
+        pattern(1, 3 * MB + 1)
+    );
+    assert_eq!(
+        std::fs::read(f.path("voice/42.ogg")).unwrap(),
+        pattern(42, 257)
+    );
+}
+
+// spec: HOST-NET-2, HOST-NET-4, HOST-NET-9
+#[test]
+fn a_truncated_batch_never_publishes_partial_bytes() {
+    let f = Fixture::new("batch-short");
+    f.put("part1", 1, vec![42; 8]);
+    f.put("part2", 1, vec![43; 9]);
+    let store = f.updated(0);
+    let error = store
+        .download_batches(8, |_| Ok(vec![0; 16]), |_| true)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    drop(store);
+    let store = f.open(0);
+    assert!(store.kept());
+    assert_eq!(store.status().cached, 0);
+    assert!(!store.has(|_| true));
 }

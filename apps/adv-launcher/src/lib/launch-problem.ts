@@ -4,7 +4,7 @@ import type { RuntimeComponent } from "./redist";
 import { gameCrashed } from "./report.ts";
 
 type ExitSymptom = "no_start" | "crash";
-export type LaunchRecovery = "permission" | "missing" | "access" | "registry"
+export type LaunchRecovery = "native" | "permission" | "missing" | "access" | "registry"
   | "sync-error" | "save-tx" | "save-conflict" | RuntimeComponent;
 
 /** Local presentation and repair instructions. Never add them to a report payload. */
@@ -13,6 +13,8 @@ export interface LaunchProblem {
   reason: string;
   summary: RunSummary | null;
   recovery?: LaunchRecovery;
+  /** The program or script this run started instead of the game's main one. */
+  exe?: string;
   archive?: Promise<CrashEntry | undefined>;
 }
 
@@ -25,9 +27,9 @@ export function problemRoute(gameId: string, problem: LaunchProblem) {
 }
 
 /** Preflight failures have no run. Never take evidence from the last session. */
-export function startProblem(reason: string, recovery: LaunchRecovery): LaunchProblem {
+export function startProblem(reason: string, recovery: LaunchRecovery, exe?: string): LaunchProblem {
   const save = recovery === "save-tx" || recovery === "sync-error" || recovery === "save-conflict";
-  return { situation: save ? "save" : "no_start", reason, recovery, summary: null };
+  return { situation: save ? "save" : "no_start", reason, recovery, summary: null, ...(exe ? { exe } : {}) };
 }
 
 /** The shell exposes the low byte in exitCode and the full Windows status in the run. */

@@ -31,6 +31,8 @@ Windows behavior is measured on Windows 11 with the ACP and locale under test.
 
 Required host text services follow WINE-UNIX-6 in interpreted and translated execution.
 
+On AMD64, Wine Mono 10.4.1's `SHA256Managed` can use the host SHA-256 implementation for a block-aligned prefix. The owner checks the complete `mscorlib` image and both JIT bodies with relocated operands masked. It watches the full bodies for changes and verifies the managed round constants on each batch. Each batch reads the guest input and updates the chaining state, byte count and input range. It also writes the last block and its expanded words to Mono's scratch arrays. Mono owns partial blocks, padding and the digest. Bounded stepping, a pending safepoint or an unmatched layout keeps the guest implementation.
+
 ### NAT-BODY-2 Performance counter body
 
 **Rule**: Bodies of `kernelbase.dll!QueryPerformanceCounter`, `ntdll.dll!RtlQueryPerformanceCounter` and `ntdll.dll!NtQueryPerformanceCounter` MUST use the system call's counter computation and machine clock. They MUST write the counter and return what Windows returns. Inaccessible outputs MUST produce the status or exception Windows produces.
@@ -70,6 +72,8 @@ After copy_rect, blend_rects or convert_to completes, it also keeps a text recor
 **Rule**: Hot functions that complete without waits, thread switches or guest calls MUST bind as direct bodies under A64-CALL-2. Service bodies MAY change host state, such as server objects, queues and file positions, but MUST NOT read guest registers or schedule threads. Each binding MUST declare its calling convention, argument bytes and result registers.
 **Verification**: Test
 
+On AMD64, consecutive direct bodies retain the running thread and its quantum. In real time, a queue-backed `NtUserGetKeyState` and a single-output `NtQueryPerformanceCounter` can return directly. A missing queue takes the original entry. Counter reads that need a wait or a tracked write take the ordinary system call. Command recording counts as work before the next clock read. Reentry checks the remaining deadline and frontend interrupt. Calls that write to tracked section views still take the guest path. Only bindings that take an argument in R8 use it as a length when checking views and recording progress. The identified AMD64 `ntdll` copy entry also serves calls from within the module. Large fills, disjoint copies and backward copies can leave a shorter prefix at the same thunk between scheduling checks.
+
 | Group | Service functions |
 |---|---|
 | Time | `QueryPerformanceCounter`, `timeGetTime` |
@@ -108,7 +112,10 @@ D3DX checks an admitted CRT entry against the exact relocated bytes saved at bin
 ### NAT-BODY-11 DEFLATE fast batches
 
 **Rule**: Native DEFLATE batches MUST preserve Wine's output, consumed input, bit reservoir, stream pointers and block-end state. They MUST cover every stream the function accepts, including output overlapping its inputs. Stream and window layouts MUST match the pinned module's DWARF.
+Batches of a statically linked zlib MUST leave that version's state at a block's end, at the output's end and at an error. Near the input's end they MAY stop at another code boundary, from which `inflate` continues with the same output. Spans it cannot check MUST only shorten the batch or return it to guest code.
 **Verification**: Test
+
+Games claim more input than they mapped and rely on the stream's own end.
 
 ### NAT-BODY-12 Queue key state
 
@@ -152,15 +159,28 @@ Repeated reads MAY skip synchronization when the desktop serial and the last des
 **Rule**: The `ntdll.dll!find_dll_file` wrapper MUST restrict WINE-SYS-18 to calls from `load_dll` made by `import_dll`. It MUST apply in interpreted and translated execution. Dynamic loads and missing dependencies of a found module MUST retain Wine's behavior.
 **Verification**: Test
 
+### NAT-BODY-23 Video processor blit
+
+**Rule**: `VideoProcessBlt` of `dxva2.dll` MUST fill the target rectangle with the background color, then scale each sample into its destination and clip the result (GFX-COPY-5). It MUST apply in interpreted and translated execution. A blit with a surface the host's Direct3D 9 does not own MUST run Wine's function.
+**Verification**: Test
+
+For supported planar 4:2:0 inputs (GFX-COPY-4), the processor service advertises the progressive device and an X8R8G8B8 output. Other device and format queries stay with Wine.
+
+The Media Foundation front associates resolved sources with their streams through the byte-stream handler's BeginCreateObject and EndCreateObject calls (MEDIA-MF-1). Shutdown and final release retire these associations.
+
 ## Static codec kernels
 
-Static Vorbis, Theora, and Ogg bindings run on the Wine stack.
+Static Vorbis, Theora, Ogg, and zlib bindings run on the Wine stack.
+
+On AMD64 the Theora binding recognizes initialization, packet decoding and cleanup together. Only direct calls in read-only executable pages are eligible. The guest owns its allocations and controls. Native packets update padded reference planes so that guest callbacks and postprocessing can resume in the guest decoder.
+Packet run-ahead on AMD64 observes direct calls to libogg's packet output, which a scan finds by its accesses to the public stream and packet structures.
+The packet number of the stream shows which packets follow, so an application that was not observed, or that only peeks, decodes synchronously.
 Device decoding follows [device.md](device.md).
 
 ### CODEC-MAP-1 Image binding
 
 **Rule**: Image scans MUST run exactly once per non-distribution mapping in native or verify mode and MUST be skipped for all other mappings.
-Admission MUST use reviewed codec signatures over executable ranges and resolve each layout reference to a displacement in the matched code.
+Admission MUST use reviewed codec signatures over executable ranges or a proof under CODEC-PROOF-1. Signatures MUST resolve each layout reference to a displacement in the matched code.
 Unmapping MUST retire bindings and their decoder state.
 **Verification**: Test
 
@@ -171,24 +191,44 @@ Unmapping MUST retire bindings and their decoder state.
 
 ### CODEC-CALL-2 Theora packets
 
-**Rule**: Theora bindings MUST retain complete library-family admission and preserve pixels, state, guest allocation lifetime, return values, and callbacks. Calls without admitted decoder state MUST resume guest code before changing guest memory. Verify mode MUST compare native results while publishing guest results.
+**Rule**: Theora bindings MUST be admitted under CODEC-MAP-1 and preserve pixels, state, guest allocation lifetime, return values, and callbacks. Guest code MUST create and release its decoder. Calls without admitted decoder state MUST resume guest code before changing guest memory.
+A decoder MUST return to guest code when the admission does not cover its first packet or its options. This MUST happen at the first packet or at the next key frame. Verify mode MUST compare native results while publishing guest results.
 **Verification**: Test
 
 ### CODEC-CALL-3 Packet run-ahead
 
 **Rule**: A predictor MUST read only complete packets from a stream paired by an observed packet output and decoder input.
-File prediction MUST follow accepted pages linked to contiguous ranges of observed file reads.
+File prediction MUST follow accepted pages linked to contiguous ranges of observed file reads. On AMD64 the serial and sequence numbers in the stream state identify the last accepted page.
 Workers MUST use positioned reads and validate Ogg page CRCs before staging file packets of the paired stream.
 Each decoder MUST stage at most three packets. Each file predictor MUST bound its page buffer and release it with the decoder.
 Workers MUST stage results in host storage without changing committed decoder state.
 The owner MUST match packet bytes, metadata, and decoding controls before committing a staged result.
-Seeks, resets, callable controls, and clear MUST invalidate staged results.
+Seeks, resets, changed controls, and clear MUST invalidate staged results.
 Verify mode MUST compare staged output and state with synchronous decoding.
 **Verification**: Test
+
+### CODEC-CALL-4 Statically linked zlib
+
+**Rule**: Native mode MUST bind `inflate_fast` in a game image only after a proof under CODEC-PROOF-1. Guest and verify modes MUST leave it to guest code. Batches follow NAT-BODY-11.
+**Verification**: Test
+
+### CODEC-PROOF-1 Admission by behavior
+
+**Rule**: A proof MUST run the image's own function in an interpreter on private memory and compare it with the native implementation on synthetic data. It MUST NOT change guest memory or call guest imports.
+The data MUST reach every pixel format, filter level, block end, error and window state the native implementation handles. The function MUST stay guest code after an unknown import, an exhausted instruction budget, or a difference the native implementation has no option for.
+All proofs for one image MUST share one bounded amount of work.
+Calling conventions, structure offsets and mode numbers MUST come from what the function does, never from a game's name, address or hash.
+Proofs MUST run on workers, over the image as it was mapped. The owner MUST bind a result only between guest instructions and only to unchanged code. It MUST then drop what was translated from the entry.
+Once a worker has found a function that creates a decoder, a guest call of it MUST wait for the proof. Mapping a DLL that contains a decoder's tables MUST wait until the worker has found that function or has ended.
+Unmapping an image MUST cancel its proofs.
+**Verification**: Test
+
+Every build of a library keeps its constant tables and messages. They only select the functions worth a proof.
 
 ### CODEC-MODULE-1 Shipped Vorbisfile modules
 
 **Rule**: Wine MUST bind admitted shipped `vorbisfile.dll` exports to host thunks while preserving names, ordinals, original code, and loader lifetime. Admission MUST retain the provider's ordinal-layout, static-import, delay-import, and dynamic-symbol checks through Wine's file namespace. Guest mode and rejected modules MUST retain guest execution.
+AMD64 modules MUST use the same checks and decoder. They bind by export name, since the linker numbers them, and use the 64-bit layouts of the public structures.
 **Verification**: Test
 **Basis**: DEV-AUDIO-3
 

@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { displayWinPath } from "../lib/display-path";
   import { t } from "../lib/i18n.svelte";
+  import { device } from "../lib/device.svelte";
   import type { ImportPick } from "../lib/import-flow.svelte";
   import { appearance, prefs } from "../lib/prefs.svelte";
   import { textLang } from "../lib/text-lang";
+  import ArchTag from "./ArchTag.svelte";
   import ImportEncoding from "./ImportEncoding.svelte";
   import PhoneImportEncoding from "./PhoneImportEncoding.svelte";
   import ImportOption from "./ImportOption.svelte";
@@ -40,18 +43,21 @@
       {:else if !phone}
         <h1>{t("添加游戏")}</h1>
       {/if}
-      <div class="mono" style="margin-top: 8px">{pick.inspection.folder}</div>
+      <div class="mono" style="margin-top: 8px">{displayWinPath(pick.inspection.folder)}</div>
       {#if pick.canCopy}
         <button class="quiet" style="margin: 4px 0 0 -8px" onclick={() => void pick.copyToHitode()}>{t("复制到 Hitode…")}</button>
       {/if}
       {#if pick.inspection.inLibrary !== null}<div class="hint" style="margin-top: 6px">{t("这个文件夹里已有游戏")}</div>{/if}
+      {#if pick.linkedGame}
+        <div class="hint" style="margin-top: 6px; color: var(--accent)">{t("将关联已有游戏「{0}」", pick.linkedGame.title)}</div>
+      {/if}
     </header>
 
     {#if pick.noExe}
       <div class="empty" role="status">
         <div class="msg">{t("没找到程序")}</div>
-        <div class="hint">{t("这个文件夹里没有能运行的 32 位 Windows 程序")}</div>
-        <button class="quiet" style="margin-left: -12px" onclick={() => void pick.pick()}>{t("重新选择文件夹…")}</button>
+        <div class="hint">{t("这个文件夹里没有能运行的 Windows 程序")}</div>
+        <button class="quiet" style="margin-left: var(--outdent)" onclick={() => void pick.pick()}>{t("重新选择文件夹…")}</button>
       </div>
     {:else}
       <div class="title-field">
@@ -84,29 +90,32 @@
           <legend class="lbl">{t("主程序")}</legend>
           <div class="stack">
             {#each pick.exes as x, i (x.name)}
-              <ImportOption name="exe" checked={pick.exe === i} disabled={x.disabled} onpick={() => pick.pickExe(i)}>
+              <ImportOption name="exe" checked={pick.exe === i} onpick={() => pick.pickExe(i)}>
                 <span class="mono program-name">{x.name}</span>
-                <span class="side-n">{x.disabled ? t("64 位程序") : x.candidate.inLibrary !== null ? t("已在库中") : x.size}</span>
+                <ArchTag arch={x.candidate.arch} />
+                <span class="side-n">{x.candidate.inLibrary !== null ? t("已在库中") : x.size}</span>
               </ImportOption>
             {/each}
           </div>
         </fieldset>
       </div>
-      <div class="encoding">
-        {#if floating}
-          <span class="lbl">{t("编码")}</span>
-          <SettingsSeg label={t("编码")} variant={phone ? "phone" : "page"}
-            options={pick.encs.map((e) => ({ value: e.k, label: t(e.label) }))}
-            value={pick.enc} onpick={(v) => pick.pickEnc(v)} />
-          {#each pick.encs as e (e.k)}
-            {#if pick.enc === e.k}<div class="sample" lang={e.lang}>{e.preview}</div>{/if}
-          {/each}
-        {:else if phone}
-          <PhoneImportEncoding choices={pick.encs} value={pick.enc} onpick={(v) => pick.pickEnc(v)} />
-        {:else}
-          <ImportEncoding choices={pick.encs} value={pick.enc} onpick={(v) => pick.pickEnc(v)} />
-        {/if}
-      </div>
+      {#if !device.windowsNative}
+        <div class="encoding">
+          {#if floating}
+            <span class="lbl">{t("编码")}</span>
+            <SettingsSeg label={t("编码")} variant={phone ? "phone" : "page"}
+              options={pick.encs.map((e) => ({ value: e.k, label: t(e.label) }))}
+              value={pick.enc} onpick={(v) => pick.pickEnc(v)} />
+            {#each pick.encs as e (e.k)}
+              {#if pick.enc === e.k}<div class="sample" lang={e.lang}>{e.preview}</div>{/if}
+            {/each}
+          {:else if phone}
+            <PhoneImportEncoding choices={pick.encs} value={pick.enc} onpick={(v) => pick.pickEnc(v)} />
+          {:else}
+            <ImportEncoding choices={pick.encs} value={pick.enc} onpick={(v) => pick.pickEnc(v)} />
+          {/if}
+        </div>
+      {/if}
       {#if !phone || !floating}
         <div class="novels"><ImportVndb {pick} {phone} /></div>
       {/if}

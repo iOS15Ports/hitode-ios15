@@ -186,10 +186,10 @@ An explicit stop MUST discard that source's pending samples. A running source MU
 
 ### DEV-VIDEO-1 Native packet decoding
 
-**Rule**: Whole-packet Theora replacements MAY own opaque decoder state after complete library-family admission.
+**Rule**: Whole-packet Theora replacements MAY own opaque decoder state after admission under CODEC-MAP-1.
 They MUST preserve output pixels, return values, counters, seek controls, lifecycle and callback order.
 Guest stream I/O and presentation clocks MUST remain guest-controlled.
-Recognition MUST validate complete function/table fingerprints and relocation relationships, independent of game addresses.
+Recognition MUST be independent of game addresses: a complete function and table fingerprint with its relocation relationships, or a proof under CODEC-PROOF-1.
 Callback continuations MUST publish completed rows before returning control to guest code.
 Workers MAY stage packets, reconstruct disjoint fragment bands, and filter disjoint native planes.
 Workers MUST finish a frame before guest observation and MUST NOT access guest CPU state or memory.
@@ -222,6 +222,12 @@ Software buffer creation MUST NOT fail solely because the mixer has registered a
 **Verification**: Test
 **Basis**: Wine dsound `dsound`, `dsound8` and `propset` tests, which pass on Windows.
 
+### DEV-AUDIO-13 DirectSound capabilities
+
+**Rule**: `IDirectSound::GetCaps` MUST report Windows 11's flags, rates and buffer counts for its playback device. `DSCAPS_EMULDRIVER` MUST stay clear, because games warn about an emulated driver.
+**Verification**: Test
+**Basis**: Windows 11.
+
 ### DEV-AUDIO-10 DirectSound buffer descriptions
 
 **Rule**: `CreateSoundBuffer` MUST reject inconsistent descriptions with `DSERR_INVALIDPARAM` in Windows's order, keeping `DSERR_BADFORMAT` for consistent unmixable formats. Lengths MUST round up to whole frames, and `GetFormat` MUST return formats as given, set on primaries only from DSSCL_PRIORITY. Each device MUST keep one primary buffer, without `IDirectSoundBuffer8`, alive at zero references until the device ends.
@@ -239,6 +245,24 @@ Software buffer creation MUST NOT fail solely because the mixer has registered a
 **Rule**: Volume, pan and frequency methods MUST fail with `DSERR_CONTROLUNAVAIL` when the buffer lacks the control, in Windows's order of checks. A primary buffer's frequency MUST be unavailable, and a deferred buffer MUST report `DSBSTATUS_LOCSOFTWARE` once its voice is acquired. A listener MUST reject front and top vectors at no angle to each other.
 **Verification**: Test
 **Basis**: Wine dsound `dsound`, `ds3d` and `ds3d8` tests, which pass on Windows.
+
+### DEV-AUDIO-14 DirectSound effect sound
+
+**Rule**: Gargle, chorus, flanger, echo, distortion, compressor, parametric equalizer and Waves reverb MUST sound as Windows 11's do for the same parameters. Each effect's output MUST stop at full scale before the next effect.
+**Verification**: Test
+**Basis**: Windows 11, by its output for synthetic signals.
+
+### DEV-AUDIO-15 DirectSound effect chains
+
+**Rule**: A buffer's effects MUST process each source frame once, before its playback rate, volume and pan. Their past MUST last across the loop's end and end at each start and seek. New parameters MUST act at once on a playing buffer.
+**Verification**: Test
+**Basis**: Windows 11.
+
+### DEV-AUDIO-16 DirectSound effect objects
+
+**Rule**: `SetFX`, `GetObjectInPath` and `AcquireResources` MUST return Windows 11's results, which leave out the I3DL2 reverb. A failed effect MUST remove the whole chain. An effect object MUST keep its parameters while held, refuse any outside the documented limits, and lower filter frequencies to a third of the rate.
+**Verification**: Test
+**Basis**: Windows 11.
 
 ### DEV-AUDIO-5 Owned PCM timing
 
@@ -273,11 +297,12 @@ Outline metrics MUST name the family as enumeration does, except for the aliases
 A catalog substitute missing the requested CJK charset’s sample glyph MUST lose its catalog priority in both selection and enumeration.
 When generic fallbacks tie for that request, a face mapping the sample glyph MUST take precedence over one that lacks it.
 An automatic substitute for a standard Windows family MUST use regular weight for lighter requests.
+This weight rule MUST also cover Shift JIS family names decoded under ANSI code page 936 without changing the requested name or charset.
 **Verification**: Test
 
 ### DEV-FONT-5 Full family enumeration
 
-**Rule**: Enumerating without a family name MUST report each family once, preferring its regular style, and once per character set for extended enumeration. Host-private families, whose names start with a period, and unnamed faces MUST be left out.
+**Rule**: Enumerating without a family name MUST report each family once, preferring its regular style, and once per character set for extended enumeration. Legacy family enumeration MUST report the first declared charset in extended enumeration order, preferring the guest ANSI charset. Host-private families, whose names start with a period, and unnamed faces MUST be left out.
 **Verification**: Test
 
 ### DEV-FONT-6 Windows font layer

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commandQueue, createHostBridge, isAclError, type HostInfo } from "./bridge.ts";
+import { acceptsProgram, commandQueue, createHostBridge, isAclError, type HostInfo } from "./bridge.ts";
 
 const ANDROID_INFO: HostInfo = {
   version: "0.2.7",
@@ -198,4 +198,12 @@ test("onHostEvent retries startup ACL rejections, cancels cleanly, and reports p
   emit?.("g2");
   assert.deepEqual(received, ["g1"]);
   assert.equal(stopped, 1);
+});
+
+// spec: HOST-LIB-2
+test("Windows leaves executable architecture to the native loader", () => {
+  for (const arch of ["x86", "x64", "other"]) {
+    assert.equal(acceptsProgram(arch, true), true);
+    assert.equal(acceptsProgram(arch, false), arch !== "other");
+  }
 });

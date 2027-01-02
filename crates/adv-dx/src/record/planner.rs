@@ -73,6 +73,18 @@ impl From<(u64, u64)> for Forgotten {
     }
 }
 
+/// Moves `items[order[n]]` to `n` for every `n`.
+pub(super) fn permute<T>(items: &mut [T], order: &[usize]) {
+    for n in 0..order.len() {
+        // An item swapped out of an earlier place is where that place's went.
+        let mut from = order[n];
+        while from < n {
+            from = order[from];
+        }
+        items.swap(n, from);
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Cursor {
     pub ops: usize,
@@ -530,6 +542,20 @@ impl<P> Recording<P> {
         self.passes.can_merge(first, next)
     }
 
+    /// The pixels a draw can change, including its rasterization margin.
+    pub fn draw_bounds(&self, n: usize) -> Option<Rect> {
+        self.passes.draw_bounds(n)
+    }
+
+    /// Execute the live draws from `start` in `order`, which holds each
+    /// one's offset from `start`. Identities and damage stay per command.
+    pub fn reorder(&mut self, start: usize, order: &[usize]) {
+        let range = start..start + order.len();
+        permute(&mut self.commands[range.clone()], order);
+        permute(&mut self.nodes[range], order);
+        self.passes.reorder(start, order);
+    }
+
     pub fn forget(&mut self, resource: impl Into<Forgotten>) {
         let resource = resource.into();
         let matches = |key: &ResourceKey| match resource {
@@ -594,6 +620,35 @@ impl<P> Recording<P> {
 
     pub fn rotatable(&self, slot: u128) -> bool {
         !self.force_present() && !self.partial && self.damage.rotatable(slot)
+    }
+
+    /// Whether the analysis knows what this frame changed on `slot`.
+    pub fn tracks(&self, slot: u128) -> bool {
+        self.damage.changed.contains_key(&slot)
+    }
+
+    /// Everything written to `content` on `slot` since its output was last
+    /// published: `pending` from earlier frames and this frame's changes. A
+    /// write whose changes the analysis lost counts as the whole output.
+    pub fn written(
+        &self,
+        slot: u128,
+        content: Option<&ResourceKey>,
+        size: (u32, u32),
+        pending: Option<Region>,
+    ) -> Option<Region> {
+        let changed = match self.damage.changed.get(&slot) {
+            Some(changed) => changed.clone(),
+            None if content.is_some_and(|key| self.contents.had_base(key)) => Region::whole(size),
+            None => return pending,
+        };
+        Some(match pending {
+            Some(mut pending) => {
+                pending.union(&changed);
+                pending
+            }
+            None => changed,
+        })
     }
 
     pub fn present_damage(

@@ -10,7 +10,7 @@ pub(in crate::d3d9::recording) use crate::record::damage::sampling::{Mapping, Re
 
 /// No mapping is inferred from arbitrary shader output or from sampled values.
 pub(in crate::d3d9::recording) fn prepare(
-    env: &Env<'_>,
+    env: &ServiceEnv<'_>,
     device: &Device,
     operation: &Operation,
     reads: &[Content],
@@ -24,13 +24,11 @@ pub(in crate::d3d9::recording) fn prepare(
     let result = match operation {
         Operation::Copy {
             source,
-            rectangle,
-            region,
+            mapping,
             filter,
             ..
         } if reads.len() == 1 => {
-            let (scale, offset) = adv_device::gpu::BlitMapping::between(*rectangle, *region)
-                .sampling(*filter, [source.width(), source.height()]);
+            let (scale, offset) = mapping.sampling(*filter, [source.width(), source.height()]);
             Mapping::new(
                 scale,
                 offset,
@@ -347,7 +345,7 @@ fn draw_vertex_count(draw: &fixed::Draw, has_vertex_shader: bool) -> usize {
 }
 
 fn draw_reads(
-    env: &Env<'_>,
+    env: &ServiceEnv<'_>,
     device: &Device,
     draw: &fixed::Draw,
 ) -> Result<smallvec::SmallVec<[Read; 2]>, &'static str> {

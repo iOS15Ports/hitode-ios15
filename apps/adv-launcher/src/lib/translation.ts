@@ -1,5 +1,7 @@
+import { globalTables } from "./glossary";
 import { call, commandQueue, invokeHost, subscribeHost } from "./bridge";
 import { locale, t } from "./i18n.svelte";
+import type { Surroundings } from "./subtitles";
 
 export const defaultContextTurns = 4;
 
@@ -21,6 +23,12 @@ export function translationTarget(name: string) {
   const color = lang.startsWith("zh") ? "zh" : lang.startsWith("en") ? "en" : "target:" + id;
   return { id, label: known?.label ?? name, lang, color };
 }
+/** Include custom targets received from other devices. */
+export function glossaryTargets(selected: string, local?: Record<string, Vocabulary>) {
+  const global = Object.keys(globalTables()).filter(key => key.startsWith("lang:")).map(key => key.slice(5));
+  return [...new Set([...languages.map(language => language.id), selected, ...global, ...Object.keys(local ?? {})])];
+}
+
 export type TranslationTarget = ReturnType<typeof translationTarget>;
 
 export interface TranslationConfig {
@@ -174,7 +182,7 @@ export function translationStream(show: (update: Update) => void) {
   // `finish` receives the end of the request this one replaces, with its
   // result if the service already had it. Without it that request is cancelled.
   function submit(reading?: { text: string; readyAt: number; revision: number; instructions: Instructions },
-    mode: "normal" | "retry" | "history" = "normal", finish?: (update: Update) => void) {
+    mode: "normal" | "retry" | { history: Surroundings } = "normal", finish?: (update: Update) => void) {
     if (finish) {
       if (active) finishing.set(active, finish);
       else finish(ended("", "cancelled"));

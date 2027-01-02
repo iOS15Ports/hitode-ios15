@@ -829,9 +829,7 @@ impl Backend {
         let request = if request.default.is_none()
             && normalized_weight(request) < 400
             && exact.is_empty()
-            && WINDOWS_FAMILIES
-                .iter()
-                .any(|family| family.names().any(|known| normalized_name(known) == name))
+            && is_windows_family(&name, self.ansi)
         {
             // The standard families have no face lighter than regular: GDI
             // lists the light ones as families of their own. A thin LOGFONT
@@ -1112,6 +1110,17 @@ impl Backend {
                         .clone()
                         .unwrap_or_else(|| reported_family(&font, info, named, self.language));
                     let mut request = enumeration_request(info, name);
+                    if mode == FontEnumeration::Families {
+                        let bits = font
+                            .os2()
+                            .ok()
+                            .and_then(|os2| os2.ul_code_page_range_1())
+                            .unwrap_or(0);
+                        let ansi = self.ansi.unwrap_or(Encoding::Latin);
+                        if let Some((_, encoding, _)) = enumeration::declared(bits, ansi).next() {
+                            request.encoding = encoding;
+                        }
+                    }
                     let signature = matches!(mode, FontEnumeration::FamiliesEx(_)).then(|| {
                         font.os2()
                             .ok()
@@ -1211,7 +1220,12 @@ impl Backend {
             };
             for font in fonts {
                 if named.is_none() {
-                    let key = (font.font.face.to_lowercase(), font.font.encoding);
+                    // Only extended enumeration lists a family once per charset.
+                    let charset = match mode {
+                        FontEnumeration::FamiliesEx(_) => font.font.encoding,
+                        _ => Encoding::Automatic,
+                    };
+                    let key = (font.font.face.to_lowercase(), charset);
                     let regular = font.design.as_ref().is_none_or(|design| design.regular);
                     let rank = priority(info.id);
                     if let Some(&(at, known)) = seen.get(&key) {
@@ -1299,6 +1313,28 @@ const WINDOWS_FAMILIES: &[WindowsFamily] = &[
     WindowsFamily("Gulim", Some(("ko-KR", "굴림"))),
     WindowsFamily("Batang", Some(("ko-KR", "바탕"))),
 ];
+
+fn is_windows_family(name: &str, ansi: Option<Encoding>) -> bool {
+    let known = |name: &str| {
+        WINDOWS_FAMILIES
+            .iter()
+            .any(|family| family.names().any(|alias| normalized_name(alias) == name))
+    };
+    if known(name) {
+        return true;
+    }
+    // A translation can switch the ANSI code page to GBK but leave the
+    // Japanese LOGFONTA name in Shift JIS. Recover only its weight policy:
+    // the requested name and Chinese repertoire still govern selection.
+    if ansi != Some(Encoding::SimplifiedChinese) || name.is_ascii() {
+        return false;
+    }
+    let (bytes, _, errors) = encoding_rs::GBK.encode(name);
+    !errors
+        && encoding_rs::SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(&bytes)
+            .is_some_and(|original| known(&normalized_name(&original)))
+}
 
 /// Whether a full enumeration lists a family. A leading period marks a
 /// host-private family that host font menus also leave out.
@@ -4020,10 +4056,18 @@ fn clipped(
     }
     r
 }
-fn blend(pixels: &mut Pixels<'_>, x: i64, y: i64, color: [u8; 3], coverage: u32) {
+pub(super) fn blend(pixels: &mut Pixels<'_>, x: i64, y: i64, color: [u8; 3], coverage: u32) {
+    let row = (y - i64::from(pixels.bounds.y)) as usize * pixels.pitch as usize;
+    let column = (x - i64::from(pixels.bounds.x)) as u32;
+    if pixels.format.indexed() {
+        // Indexed paints resolve both colours up front and only supply full coverage.
+        pixels
+            .format
+            .put_index(&mut pixels.bytes[row..], column, color[0]);
+        return;
+    }
     let bytes = pixels.format.bytes() as usize;
-    let at = (y - i64::from(pixels.bounds.y)) as usize * pixels.pitch as usize
-        + (x - i64::from(pixels.bounds.x)) as usize * bytes;
+    let at = row + column as usize * bytes;
     let target = &mut pixels.bytes[at..at + bytes];
     let mut pixel = pixels.format.decode(target);
     for (slot, source) in pixel[..3].iter_mut().zip(color.into_iter().rev()) {

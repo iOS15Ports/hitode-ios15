@@ -5,7 +5,9 @@
   import { prefs } from "../lib/prefs.svelte";
   import type { Game } from "../lib/types";
   import { textLang } from "../lib/text-lang";
+  import { withBadges } from "../lib/cover-badge-text";
   import Cover from "./Cover.svelte";
+  import CoverBadges from "./CoverBadges.svelte";
   import Icon from "./Icon.svelte";
 
   interface Props extends Pick<HTMLButtonAttributes, "onclick" | "oncontextmenu" | "ondblclick" | "onfocus"> {
@@ -22,7 +24,7 @@
   const artUrl = $derived(game.coverUrl ?? game.immersiveUrl);
   const wide = $derived(artUrl && size.wide.has(artUrl));
   const dimmed = $derived(prefs.dimOfflineCards && (!!game.offline || blocked));
-  const status = $derived(game.offline === "disk" ? t("未连接") : blocked ? t("无权限") : t("找不到"));
+  const status = $derived(game.offline === "unlinked" ? t("未在本机") : game.offline === "disk" ? t("未连接") : blocked ? t("无权限") : t("找不到"));
 </script>
 
 <button
@@ -35,19 +37,22 @@
   class:gone={dimmed}
   title={prefs.cardText === "hidden" ? game.title : undefined}
   {...events}
-  aria-label={game.offline === "disk"
+  aria-label={withBadges(game.offline === "unlinked"
+    ? `${game.title} · ${status}`
+    : game.offline === "disk"
     ? `${game.title}，${t("磁盘未连接")}`
     : blocked
       ? `${game.title}，${t("需要文件访问权限")}`
       : game.offline
         ? `${game.title}，${t("找不到文件夹")}`
-        : game.title}
+        : game.title, game)}
 >
   <Cover {game} {lazy} {windowed} scroller={size.scroller} measure={size.measureCover}>
     {#snippet children({ hidden })}
-      {#if hidden}<span class="veil">{t("已遮挡")}</span>{/if}
-      {#if dimmed}
-        <span class="badge" aria-hidden="true">
+      <CoverBadges {game} small={phone} bottom={!(dimmed || game.offline === "unlinked")} />
+      {#if hidden}<span class="veil cover-tag">{t("已遮挡")}</span>{/if}
+      {#if dimmed || game.offline === "unlinked"}
+        <span class="badge cover-tag" aria-hidden="true">
           <Icon name={blocked ? "shield" : "unlink"} size={12} stroke={1.6} />
           <span>{status}</span>
         </span>
@@ -184,8 +189,6 @@
     gap: 5px;
     padding: 4px 9px;
     border-radius: 999px;
-    background: rgba(20, 20, 20, 0.72);
-    color: #fff;
     font-size: 11px;
     white-space: nowrap;
   }
@@ -198,8 +201,6 @@
     gap: 4px;
     padding: 3px 8px 3px 6px;
     border-radius: 999px;
-    background: rgba(20, 20, 20, 0.78);
-    color: #fff;
     font-size: 11px;
     line-height: 14px;
     white-space: nowrap;

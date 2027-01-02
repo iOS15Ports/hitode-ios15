@@ -1,13 +1,76 @@
-/* Placeholder cover art for the fake library (see lib/fake.ts). */
-.cv1{background:linear-gradient(163deg,#a5b9ce 0%,#5B7FA6 100%)}
-.cv2{background:linear-gradient(176deg,#aec1d4 0%,#6C8FB0 100%)}
-.cv3{background:linear-gradient(189deg,#9eb0c4 0%,#4F6F94 100%)}
-.cv4{background:linear-gradient(162deg,#b6c6d8 0%,#7A98B8 100%)}
-.cv5{background:linear-gradient(175deg,#a2b6ca 0%,#557A9E 100%)}
-.cv6{background:linear-gradient(188deg,#acbccf 0%,#6886A8 100%)}
-.cv7{background:linear-gradient(161deg,#9bacbe 0%,#4A6889 100%)}
-.cv8{background:linear-gradient(174deg,#b2c2d5 0%,#7391B3 100%)}
-.cv9{background:linear-gradient(187deg,#a7bacc 0%,#5F82A3 100%)}
-.cv10{background:linear-gradient(160deg,#adc0d2 0%,#6A8CAD 100%)}
-.cv11{background:linear-gradient(173deg,#a0b2c7 0%,#52739A 100%)}
-.cv12{background:linear-gradient(186deg,#b4c5d6 0%,#7795B5 100%)}
+/* Art for a game without a cover (see lib/placeholder-cover.ts): one of twelve
+   palettes with one of six pictures. --p1 to --p2 is the sky, --p3 the far
+   shape, --p4 the near shape and --p5 the light. Plain gradients only: a
+   library can show hundreds of them. The -rgb twins carry alpha mixes
+   for iOS 15.5, which has no color-mix(). */
+.cv1 { --p1: #4F86E8; --p2: #BFE3FF; --p3: #7FB2F2; --p4: #2F5FC4; --p5: #FFF3C9;--p4-rgb: 47 95 196; --p5-rgb: 255 243 201; }
+.cv2 { --p1: #F2746B; --p2: #FFD3B0; --p3: #F59A86; --p4: #B8405E; --p5: #FFF0D2;--p4-rgb: 184 64 94; --p5-rgb: 255 240 210; }
+.cv3 { --p1: #2FA98C; --p2: #C9F3D6; --p3: #6CCBA8; --p4: #1B7672; --p5: #FFF7C7;--p4-rgb: 27 118 114; --p5-rgb: 255 247 199; }
+.cv4 { --p1: #7C5CD6; --p2: #E3C4FA; --p3: #A585E6; --p4: #4B379E; --p5: #FFE3EF;--p4-rgb: 75 55 158; --p5-rgb: 255 227 239; }
+.cv5 { --p1: #F2A03D; --p2: #FFE9AE; --p3: #F7BE62; --p4: #C96A2B; --p5: #FFFBE6;--p4-rgb: 201 106 43; --p5-rgb: 255 251 230; }
+.cv6 { --p1: #1FA0C9; --p2: #C4F1F4; --p3: #63C5DC; --p4: #12678F; --p5: #FFEFC4;--p4-rgb: 18 103 143; --p5-rgb: 255 239 196; }
+.cv7 { --p1: #EE7FA8; --p2: #FFE0E6; --p3: #F6A6C1; --p4: #C04C82; --p5: #FFF8E3;--p4-rgb: 192 76 130; --p5-rgb: 255 248 227; }
+.cv8 { --p1: #3B3F94; --p2: #B7A6EC; --p3: #6A68BF; --p4: #23265F; --p5: #FFE9B8;--p4-rgb: 35 38 95; --p5-rgb: 255 233 184; }
+.cv9 { --p1: #79B04A; --p2: #EDF6B8; --p3: #A2CC6C; --p4: #437A3C; --p5: #FFFDE4;--p4-rgb: 67 122 60; --p5-rgb: 255 253 228; }
+.cv10 { --p1: #D9583F; --p2: #FFC98A; --p3: #EC8558; --p4: #8C2F45; --p5: #FFEDBE;--p4-rgb: 140 47 69; --p5-rgb: 255 237 190; }
+.cv11 { --p1: #168F9B; --p2: #F9D9B8; --p3: #6DB8B3; --p4: #0F5A6E; --p5: #FFF4DC;--p4-rgb: 15 90 110; --p5-rgb: 255 244 220; }
+.cv12 { --p1: #B455B8; --p2: #FFC7D1; --p3: #D486CB; --p4: #6E2F8C; --p5: #FFEBC8;--p4-rgb: 110 47 140; --p5-rgb: 255 235 200; }
+[class*="cv"][class*="scene"] { background: var(--scene), linear-gradient(180deg, var(--p1), var(--p2)); }
+/* Sun over the sea. */
+.scene1 {
+  --scene:
+    linear-gradient(180deg, transparent 68%, var(--p3) 68.3%, var(--p4)),
+    radial-gradient(circle at 64% 46%, var(--p5) 17%, transparent 17.6%),
+    radial-gradient(circle at 64% 46%, rgb(var(--p5-rgb) / 55%) 17%, transparent 46%);
+}
+/* Hills under a small moon. */
+.scene2 {
+  --scene:
+    radial-gradient(90% 38% at 14% 104%, var(--p4) 99%, transparent),
+    radial-gradient(100% 50% at 92% 106%, var(--p3) 99%, transparent),
+    radial-gradient(circle at 30% 26%, var(--p5) 8%, transparent 8.6%);
+}
+/* Drifting light. */
+.scene3 {
+  --scene:
+    radial-gradient(70% 46% at 88% 12%, var(--p5), transparent),
+    radial-gradient(80% 54% at 4% 48%, var(--p3), transparent),
+    radial-gradient(95% 52% at 82% 98%, var(--p4), transparent);
+}
+/* Slanted beams. */
+.scene4 {
+  --scene:
+    linear-gradient(118deg, transparent 58%, var(--p4) 58.3%),
+    linear-gradient(118deg, transparent 42%, var(--p3) 42.3%),
+    linear-gradient(118deg, transparent 33%, var(--p5) 33.3% 36%, transparent 36.3%);
+}
+/* Rings from a corner. */
+.scene5 {
+  --scene:
+    radial-gradient(circle at 0% 100%, var(--p5) 16%, transparent 16.5%),
+    radial-gradient(circle at 0% 100%, var(--p4) 36%, transparent 36.5%),
+    radial-gradient(circle at 0% 100%, var(--p3) 58%, transparent 58.5%);
+}
+/* Two discs that overlap. */
+.scene6 {
+  --scene:
+    radial-gradient(circle at 22% 66%, rgb(var(--p4-rgb) / 82%) 33%, transparent 33.5%),
+    radial-gradient(circle at 80% 34%, rgb(var(--p5-rgb) / 78%) 26%, transparent 26.5%);
+}
+
+/* Labels on a cover: smoked glass in the cover's own hue. A live blur behind
+   hundreds of them would cost every scrolled frame, so the fill, the rim and
+   the shadow carry the look. Only the floating library measures the hue. */
+.cover-tag {
+  --tag-chroma: 0.012;
+  background: linear-gradient(180deg,
+    oklch(0.36 var(--tag-chroma) var(--cover-hue, 262) / 0.72),
+    oklch(0.27 var(--tag-chroma) var(--cover-hue, 262) / 0.78));
+  box-shadow:
+    inset 0 0 0 0.75px rgba(255, 255, 255, 0.18),
+    0 1px 4px oklch(0.2 var(--tag-chroma) var(--cover-hue, 262) / 0.24);
+  color: #fff;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+}
+:root[data-layout="floating"] .cover-tag { --tag-chroma: 0.065; }

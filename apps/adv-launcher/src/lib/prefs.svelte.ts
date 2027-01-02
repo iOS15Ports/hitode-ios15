@@ -4,6 +4,8 @@ import type { GuestSystem, Tuning } from "./report";
 import type { LibrarySort } from "./arrange";
 import type { Source } from "./metadata";
 import { snapCollageScale } from "./collage";
+import type { PlayabilityFilter } from "./types";
+import { DEFAULT_BADGES, knownBadges, type CoverBadges } from "./cover-badges";
 
 export type Theme = "system" | "light" | "dark";
 export type Accent = "blue" | "sky" | "teal" | "green" | "amber" | "pink" | "violet" | "graphite";
@@ -11,6 +13,21 @@ export type Language = "auto" | "zh" | "ja" | "en";
 /** How the game frame fills the window; per-game settings may also stretch. */
 export type Scale = "fit" | "int";
 export type Filter = "off" | "anime4k" | "cunny" | "artcnn" | "k7";
+export const displayEffects = [
+  { key: "dedither", label: "去抖动", options: [
+    { value: "off", label: "关" },
+    { value: "auto", label: "自适应" },
+  ] },
+  { key: "displayProfile", label: "显示风格", options: [
+    { value: "Original", label: "原色" },
+    { value: "Trinitron", label: "特丽珑 CRT" },
+    { value: "Ccfl", label: "复古 CCFL LCD" },
+    { value: "WarmPaper", label: "深夜暖纸" },
+  ] },
+] as const;
+export type DisplayEffects = {
+  [E in typeof displayEffects[number] as E["key"]]: E["options"][number]["value"];
+};
 export type CoverFilter = Filter | "fdat-denoise" | "fdat-detail";
 export type CoverThreshold = "720p" | "1080p" | "1440p" | "all";
 /** Whether the fast-forward key works while held or toggles. */
@@ -22,11 +39,12 @@ export interface SubtitleStyle {
   translationOnly: boolean;
   align?: "left" | "center";
   selectLocked?: boolean;
+  /** Tap the original text to look a word up. It takes effect with a dictionary. */
+  lookup: boolean;
   position: { x: number; y: number } | null;
   locked: boolean;
   scale: number;
   width: number;
-  lines: number;
   background: string;
   transparency: number;
   colorBy: "language" | "source";
@@ -38,11 +56,11 @@ export interface SubtitleStyle {
 export const defaultSubtitleStyle: SubtitleStyle = {
   // The game already shows the original in its own text box.
   translationOnly: true,
+  lookup: true,
   position: null,
   locked: false,
   scale: 100,
   width: 90,
-  lines: 3,
   background: "#111824",
   transparency: 24,
   colorBy: "language",
@@ -51,7 +69,7 @@ export const defaultSubtitleStyle: SubtitleStyle = {
   source: { "1": "#9cf1cc" },
 };
 
-export interface Prefs {
+export interface Prefs extends DisplayEffects {
   skin: SkinId;
   backdrop: Backdrop;
   immersiveBackground: ImmersiveBackground;
@@ -65,6 +83,8 @@ export interface Prefs {
   blurAdult: boolean;
   cardText: "left" | "center" | "hidden";
   dimOfflineCards: boolean;
+  /** What each corner of a library cover shows. */
+  coverBadges: CoverBadges;
   language: Language;
   scale: Scale;
   filter: Filter;
@@ -74,6 +94,10 @@ export interface Prefs {
   tuning: Tuning;
   system: GuestSystem;
   subtitleStyle: SubtitleStyle;
+  /** Offer Anki cards for looked-up words. */
+  syncSubtitles: boolean;
+  ankiCards: boolean;
+  ankiDeck: string;
   /** Fetch titles and covers from VNDB. */
   fetchVndb: boolean;
   /** Ask these sources about linked works, and by name when VNDB lists nothing. */
@@ -106,13 +130,14 @@ export interface Prefs {
   folderAccessHintSeen: boolean;
   /** iOS: the LiveContainer folder-import guidance has been shown. */
   liveContainerImportHintSeen: boolean;
-  /** iOS: permanently dismiss library and game-launch JIT warnings. */
+  /** iOS: hide library and game-launch JIT reminders (toggled by the banner or Settings). */
   hideJitWarnings: boolean;
   /** iOS: permanently dismiss the library's missing memory extension warning. */
   hideMemoryWarning: boolean;
   /** iOS: the one-time missing memory extension dialog has been shown. */
   memoryNoticeSeen: boolean;
   librarySort: LibrarySort;
+  libraryPlayability: PlayabilityFilter;
   /** Pinching the library grid changes the covers per row. */
   pinchZoom: boolean;
   /** Smallest cover width in px of the library grid, in the sidebar and phone layouts. */
@@ -134,15 +159,22 @@ const defaults: Prefs = {
   blurAdult: true,
   cardText: "center",
   dimOfflineCards: true,
+  coverBadges: DEFAULT_BADGES,
   language: "auto",
   scale: "fit",
   filter: "off",
+  dedither: "off",
+  displayProfile: "Original",
   fastForward: "hold",
   pauseInBackground: true,
   showFps: false,
   tuning: {},
   system: {},
   subtitleStyle: structuredClone(defaultSubtitleStyle),
+  // Anki is a separate app that the player has to set up first.
+  syncSubtitles: true,
+  ankiCards: false,
+  ankiDeck: "Hitode",
   fetchVndb: false,
   fetchNextmoe: false,
   fetchBangumi: false,
@@ -167,6 +199,7 @@ const defaults: Prefs = {
   hideMemoryWarning: false,
   memoryNoticeSeen: false,
   librarySort: "recent",
+  libraryPlayability: "all",
   pinchZoom: true,
   cardWide: 144,
   cardPhone: 96,
@@ -185,12 +218,16 @@ function load(): Prefs {
       }
       delete saved.showCardTitles;
       const values = { ...defaults, ...saved, subtitleStyle: { ...defaultSubtitleStyle, ...saved.subtitleStyle } };
+      values.coverBadges = knownBadges(saved.coverBadges);
       if (!["high", "medium", "low"].includes(values.coverQuality)) values.coverQuality = defaults.coverQuality;
       if (!["inherit", "off", "anime4k", "cunny", "artcnn", "k7", "fdat-denoise", "fdat-detail"].includes(values.coverFilter)) {
         values.coverFilter = defaults.coverFilter;
       }
       if (!["720p", "1080p", "1440p", "all"].includes(values.coverUpscaleThreshold)) {
         values.coverUpscaleThreshold = defaults.coverUpscaleThreshold;
+      }
+      if (!["all", "playable", "unplayable"].includes(values.libraryPlayability)) {
+        values.libraryPlayability = defaults.libraryPlayability;
       }
       if (!Number.isFinite(values.stickerScale) || values.stickerScale < .5 || values.stickerScale > 2)
         values.stickerScale = defaults.stickerScale;

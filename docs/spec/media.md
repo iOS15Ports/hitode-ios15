@@ -2,7 +2,7 @@
 
 ID prefix: MEDIA
 
-This spec covers the native audio and video API front ends: DirectSound storage, DirectShow graphs and Windows Media. `adv-dx` implements them, and FFmpeg decodes through `adv-device` when the `media` feature is built.
+This spec covers the native audio and video API front ends: DirectSound storage, DirectShow graphs, Media Foundation and Windows Media. `adv-dx` implements them, and FFmpeg decodes through `adv-device` when the `media` feature is built.
 
 ## Audio APIs
 
@@ -147,10 +147,12 @@ Withdrawn: MEDIA-GRAPH-19
 
 ### MEDIA-GRAPH-20 Asynchronous run
 
-**Rule**: When the pause of IMediaControl::Run from Stopped returns S_FALSE, Run MUST return S_FALSE and report Running unless a member's GetState(0) gives VFW_S_CANT_CUE. A worker MUST then run the members once all have paused unless Pause or Stop comes first, and streams MUST stay paused until then. Otherwise, and for IMediaFilter::Run from any state, the graph MUST run every member at once.
+**Rule**: When the pause of IMediaControl::Run from Stopped returns S_FALSE, Run MUST return S_FALSE and report Running. A worker MUST then run the members once all have paused unless Pause or Stop comes first, and streams MUST stay paused until then. When a member's GetState(0) gives VFW_S_CANT_CUE, and for IMediaFilter::Run from any state, the graph MUST run every member at once.
 **Verification**: Test
 
 Pause and Stop cancel earlier Run requests even during a guest callback. A canceled request MUST neither call further members nor publish a new running state. Failed asynchronous startup MUST abort the completion wait and leave Run retryable.
+
+While a worker waits for members to pause, IMediaControl::Run and Pause MUST return S_FALSE, call no member and only decide whether the members run afterwards.
 
 ### MEDIA-GRAPH-21 Event notification
 
@@ -185,6 +187,16 @@ Pause and Stop cancel earlier Run requests even during a guest callback. A cance
 ### MEDIA-GRAPH-27 Run start time
 
 **Rule**: `IMediaControl::Run` MUST pass each member the reference-clock time minus stream time elapsed in the current segment. A seek MUST start a new segment at stream time zero. `IMediaFilter::Run` MUST keep its supplied start time, and a successful `IReferenceClock::GetTime`, including `S_FALSE`, MUST provide that time.
+**Verification**: Test
+
+### MEDIA-GRAPH-28 Memory the application frees
+
+**Rule**: Task memory and strings that the application frees MUST come from the guest's own allocator. Blocks that guest objects return to the host MUST go back to that allocator.
+**Verification**: Test
+
+### MEDIA-GRAPH-29 Pause notification
+
+**Rule**: A successful Pause, even of a paused graph, MUST queue one EC_PAUSED with S_OK once every member has paused or one cannot cue. Run from Stopped MUST queue it before it runs the members, but only when their pause returned S_FALSE. Stop, IMediaFilter::Run, IMediaControl::StopWhenReady and seeks MUST NOT queue it, and the first two MUST cancel one still due.
 **Verification**: Test
 
 ### MEDIA-STREAM-1 Pull delivery
@@ -253,6 +265,38 @@ For MPEG-1 audio in a program stream, the splitter MUST derive the audio type fr
 
 **Rule**: Decoded ASF WMA audio, including WMA Pro, MUST follow sample counts across missing timestamps and packet jitter within 100 ms. Larger discontinuities MUST establish a new anchor.
 **Verification**: Test
+
+### MEDIA-STREAM-13 Audio sample events
+
+**Rule**: `IStreamSample::Update` on a running audio sample MUST clear a supplied event and return `MS_S_PENDING`. The event MUST be signalled once the sample is filled. At the end of the stream the call MUST return `MS_S_ENDOFSTREAM` and signal the event, and a stopped stream MUST leave it alone.
+**Verification**: Test
+**Basis**: Windows 11.
+
+## Media Foundation playback
+
+### MEDIA-MF-1 Session ownership
+
+**Rule**: A session MUST play direct edges from one resolved byte stream to standard audio and video activations through the native graph. Topologies with custom transforms, sinks, mixers or presenters MUST use Wine processing on the same session interface. Replacing a topology MUST retire the old graph without removing the new video layer.
+**Verification**: Test
+**Basis**: Windows 11 (10.0.26300), [IMFMediaSession::SetTopology](https://learn.microsoft.com/en-us/windows/win32/api/mfidl/nf-mfidl-imfmediasession-settopology) and Wine 11 `dlls/mf/tests/mf.c`.
+
+The resolver retains the original stream and supplies presentation descriptors. Host decoding reads it through IMFByteStream on a guest thread. This leaves source readers and custom topologies their original source.
+
+### MEDIA-MF-2 Session commands and events
+
+**Rule**: A session MUST serialize topology resolution, start, pause, stop and close, including commands received during resolution. Synchronous and asynchronous reads MUST share one event queue. Natural completion MUST report MEEndOfPresentation, MF_TOPOSTATUS_ENDED and MESessionEnded after playback drains (MEDIA-FAIL-3).
+**Verification**: Test
+**Basis**: Windows 11 (10.0.26300), [Topology status](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/ne-mfapi-mf_topostatus) and [BeginGetEvent](https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nf-mfobjects-imfmediaeventgenerator-begingetevent).
+
+The queue reports topology set before ready. Failed transitions report their matching session event with the failing status. Closing detaches the video layer and stops audio before MESessionClosed. Shutdown rejects further commands and waits for active event delivery before releasing the queue.
+
+### MEDIA-MF-3 Clock and renderer services
+
+**Rule**: The presentation clock MUST report MF_E_CLOCK_NO_TIME_SOURCE before start, follow the host graph, freeze on pause and seek in 100 ns units. Session volume controls MUST apply to its mixer stream. Standard video services MUST share EVR placement and snapshot behavior (MEDIA-VIDEO-17).
+**Verification**: Test
+**Basis**: Windows 11 (10.0.26300), [IMFMediaSession::Start](https://learn.microsoft.com/en-us/windows/win32/api/mfidl/nf-mfidl-imfmediasession-start) and Wine 11 `dlls/evr/tests/evr.c`.
+
+Clock commands use the session command queue. Applications obtain the clock through GetClock and video or volume interfaces through GetService, while rate interfaces are also exposed directly on the session. Previously acquired interfaces follow the session when it switches to Wine.
 
 ## Windows Media decoder wrappers
 
@@ -352,7 +396,7 @@ Before stopping a guest source that feeds a DMO, wake the host waits and begin f
 
 ### MEDIA-VIDEO-6 Window limits
 
-**Rule**: Host video windows other than VMR windows, fullscreen activation, and unsupported input-message forwarding MUST fail explicitly without altering embedded geometry.
+**Rule**: Host video windows other than VMR windows, `IVideoWindow` fullscreen activation, and unsupported input-message forwarding MUST fail explicitly without altering embedded geometry.
 **Verification**: Test
 
 ### MEDIA-VIDEO-7 Native video planes
@@ -398,3 +442,23 @@ Samples MUST populate those surfaces and invoke PrepareSurface followed by Prese
 **Verification**: Test
 
 Withdrawn: MEDIA-VIDEO-15
+
+### MEDIA-VIDEO-16 Enhanced Video Renderer
+
+**Rule**: `CLSID_EnhancedVideoRenderer` MUST expose `IMFGetService`, `IEVRFilterConfig`, `IEVRFilterConfigEx`, and `IMFVideoRenderer` directly. `IMFVideoDisplayControl` and `IMFVideoMixerControl[2]` MUST come only from its services, as separate objects that may outlive the filter. Display configuration MUST persist across `AddFilter` and pin connection.
+**Verification**: Test
+
+### MEDIA-VIDEO-17 EVR placement
+
+**Rule**: The EVR MUST show nothing before the application sets a destination rectangle, then keep the picture's proportions between black borders unless stretching is selected. Fullscreen MUST cover the whole canvas. `GetCurrentImage` MUST return the presented picture and borders at their size, or `MF_E_INVALIDREQUEST` before a run's first frame.
+**Verification**: Test
+
+### MEDIA-VIDEO-18 Custom EVR mixers and presenters
+
+**Rule**: An EVR given a custom mixer or presenter MUST keep its identity and let Wine's EVR host those objects. Until a pin connects, `InitializeRenderer` MUST replace them, restoring default ones for null or refused objects. A custom presenter MUST be told when the filter starts, pauses, restarts and stops the clock.
+**Verification**: Test
+
+### MEDIA-VIDEO-19 YUV video input
+
+**Rule**: Native VMR and EVR inputs MUST also accept YUY2, UYVY, NV12, YV12, AYUV and P010, with even sizes where chroma is subsampled. Conversion MUST follow the color information a `VIDEOINFOHEADER2` states. EVR substreams MUST refuse every type, because the native renderer does not mix them.
+**Verification**: Test

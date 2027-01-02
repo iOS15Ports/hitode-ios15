@@ -67,6 +67,9 @@ pub(crate) struct StorageSummary {
     save_backups_bytes: u64,
     screenshots_bytes: u64,
     cover_bytes: u64,
+    /// The downloaded components, which `env_bytes` includes.
+    #[cfg(not(windows))]
+    components: Vec<crate::redist::components::Installed>,
 }
 
 #[derive(Serialize)]
@@ -212,6 +215,8 @@ fn clear_caches(
     let _ = current_runtime_id;
     prune_import_staging(&data_dir.join("imports"))?;
     prune_wine_mount_temps(&data_dir.join("wine"))?;
+    #[cfg(not(windows))]
+    crate::redist::components::prune(data_dir)?;
     let models = data_dir.join(crate::cover_upscale::MODELS_DIR);
     if real_directory(&models)? {
         fs::remove_dir_all(models)?;
@@ -233,9 +238,10 @@ fn run_startup_maintenance(
     let _ = current_runtime_id;
     let _ = prune_import_staging(&data_dir.join("imports"));
     let _ = prune_wine_mount_temps(&data_dir.join("wine"));
+    #[cfg(not(windows))]
+    let _ = crate::redist::components::prune(data_dir);
     let _ = clear_legacy_gpu_caches(&data_dir.join("games"));
     let _ = prune_orphan_gpu_caches(&cache_dir.join("gpu"), known_games);
-    #[cfg(not(windows))]
     let _ =
         crate::save_sets::prune_and_gc_locked(data_dir, None, std::time::Duration::from_secs(600));
     #[cfg(target_os = "ios")]
@@ -259,7 +265,15 @@ pub(crate) fn exclude_from_backup(path: &Path) {
 /// Excludes large rebuildable or re-importable directories from iCloud backup.
 #[cfg(target_os = "ios")]
 pub(crate) fn mark_backup_exclusions(data_dir: &Path) {
-    for name in ["runtime", "imports", "network", "files", crate::covers::DIR] {
+    for name in [
+        "runtime",
+        "components",
+        "imports",
+        "network",
+        "files",
+        "dictionaries",
+        crate::covers::DIR,
+    ] {
         let dir = data_dir.join(name);
         if real_directory(&dir).unwrap_or(false) {
             exclude_from_backup(&dir);
@@ -418,6 +432,8 @@ fn measure_storage(
     let mut game_files_bytes = 0u64;
     let mut env_bytes = 0u64;
     let mut cache_bytes = real_dir_bytes(&cache_dir.join("gpu"))?;
+    #[cfg(not(windows))]
+    let mut components = Vec::new();
 
     let cache_canon = fs::canonicalize(cache_dir).ok();
     let gpu_cache_canon = fs::canonicalize(cache_dir.join("gpu")).ok();
@@ -488,6 +504,15 @@ fn measure_storage(
                             game_files_bytes = game_files_bytes.saturating_add(bytes);
                         }
                     }
+                }
+                #[cfg(not(windows))]
+                Some(crate::redist::components::DIR) if kind.is_dir() => {
+                    let all = folder_bytes(&path)?;
+                    components = crate::redist::components::installed(data_dir)?;
+                    let used: u64 = components.iter().map(|component| component.bytes).sum();
+                    env_bytes = env_bytes.saturating_add(used);
+                    // The rest is what an interrupted installation left.
+                    cache_bytes = cache_bytes.saturating_add(all.saturating_sub(used));
                 }
                 Some("wine") if kind.is_dir() => {
                     for child in fs::read_dir(&path)? {
@@ -572,9 +597,6 @@ fn measure_storage(
             screenshots_bytes.saturating_add(real_dir_bytes(&documents.join("Screenshots"))?);
     }
 
-    #[cfg(windows)]
-    let save_backups_bytes = 0;
-    #[cfg(not(windows))]
     let save_backups_bytes = crate::save_sets::total_save_store_bytes(data_dir);
     Ok(StorageSummary {
         data_dir: data_dir.to_path_buf(),
@@ -584,6 +606,8 @@ fn measure_storage(
         save_backups_bytes,
         screenshots_bytes,
         cover_bytes,
+        #[cfg(not(windows))]
+        components,
     })
 }
 
@@ -804,7 +828,7 @@ fn copy_name(folder: &Path) -> io::Result<String> {
         .into_owned())
 }
 
-fn folder_bytes(folder: &Path) -> io::Result<u64> {
+pub(crate) fn folder_bytes(folder: &Path) -> io::Result<u64> {
     let mut bytes = 0;
     for item in fs::read_dir(folder)? {
         let item = item?;
@@ -941,13 +965,19 @@ fn location(app: &AppHandle, folder: &Path) -> Reply<Location> {
             cache_bytes: 0,
         });
     }
+    #[cfg(target_os = "android")]
+    let can_reveal = folder.is_dir()
+        && crate::saves::can_reveal_resolved_path(
+            folder,
+            &crate::save_sets::drive_c_for(app),
+            &root,
+        );
+    #[cfg(not(target_os = "android"))]
+    let can_reveal = cfg!(desktop) && folder.is_dir();
     Ok(Location {
         kind: "external",
         display_path: folder.to_path_buf(),
-        can_reveal: folder.is_dir()
-            && (cfg!(desktop)
-                || (cfg!(target_os = "android")
-                    && crate::library::android_external_volume(folder).is_some())),
+        can_reveal,
         copy: None,
         cache_bytes: 0,
     })
@@ -1000,11 +1030,8 @@ pub(crate) async fn reveal_game_files(
     return tauri_plugin_opener::open_path(folder, None::<&str>).map_err(error);
     #[cfg(target_os = "android")]
     {
-        if let Some(relative) = relative_copy(&root, &folder) {
-            crate::android::reveal_import(&app, &relative).await
-        } else {
-            crate::android::reveal_folder(&app, &folder).await
-        }
+        let drive_c = crate::save_sets::drive_c_for(&app);
+        crate::saves::reveal_android_path(&app, &folder, &drive_c, &root).await
     }
     #[cfg(target_os = "ios")]
     {
@@ -1382,6 +1409,52 @@ mod tests {
         assert_eq!(nested.env_bytes, 40 + 60 + 10 + 12 + 13);
         assert_eq!(nested.cache_bytes, 50 + 70 + 17 + 25 + 33);
         fs::remove_dir_all(&nested_cache).unwrap();
+
+        // Components count as environment, leftovers of their installation as
+        // cache, and links into the bundled runtime not at all.
+        #[cfg(unix)]
+        {
+            let layer = data.join("components/wine-x64");
+            fs::create_dir_all(layer.join("unified")).unwrap();
+            fs::create_dir_all(data.join("components/mono/wine-mono-10.4.1")).unwrap();
+            fs::create_dir_all(data.join("components/.staging-wine-x64")).unwrap();
+            fs::create_dir_all(data.join("wine.win32")).unwrap();
+            let runtime = data.join("runtime/current");
+            std::os::unix::fs::symlink(runtime, layer.join("unified/i386")).unwrap();
+            fs::write(layer.join("ntdll.dll"), vec![0u8; 21]).unwrap();
+            fs::write(
+                data.join("components/mono/wine-mono-10.4.1/mscorlib.dll"),
+                vec![0u8; 22],
+            )
+            .unwrap();
+            fs::write(data.join("components/.staging-wine-x64/a"), vec![0u8; 23]).unwrap();
+            fs::write(data.join("components/.download-wine-mono"), vec![0u8; 24]).unwrap();
+            fs::write(data.join("wine.win32/system.reg"), vec![0u8; 26]).unwrap();
+            let with = measure_storage(&data, &cache, None, Some("current")).unwrap();
+            assert_eq!(with.env_bytes, summary.env_bytes + 21 + 22 + 26);
+            assert_eq!(with.cache_bytes, summary.cache_bytes + 23 + 24);
+            let sizes: Vec<_> = with.components.iter().map(|c| (c.id, c.bytes)).collect();
+            assert_eq!(sizes, [("wine-mono", 22), ("wine-x64", 21)]);
+            run_startup_maintenance(
+                &data,
+                &cache,
+                &HashSet::from(["g1".to_owned(), "g2".to_owned()]),
+                Some("current"),
+            );
+            assert!(layer.join("ntdll.dll").is_file());
+            assert!(!data.join("components/.staging-wine-x64").exists());
+            assert!(!data.join("components/.download-wine-mono").exists());
+            assert!(data.join("wine.win32/system.reg").is_file());
+            // Put back what the maintenance clears for the checks below.
+            fs::create_dir_all(data.join("games/g1/debug")).unwrap();
+            fs::create_dir_all(data.join("games/g1/artifacts/gpu")).unwrap();
+            fs::write(data.join("games/g1/debug/snap.txt"), vec![0u8; 25]).unwrap();
+            fs::write(
+                data.join("games/g1/artifacts/gpu/legacy.bin"),
+                vec![0u8; 17],
+            )
+            .unwrap();
+        }
 
         assert_eq!(
             single_game_cache_bytes(&data, &cache, "g1").unwrap(),

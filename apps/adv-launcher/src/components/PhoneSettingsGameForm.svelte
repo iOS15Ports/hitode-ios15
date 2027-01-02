@@ -1,14 +1,20 @@
 <script lang="ts">
+  import ArchTag, { exeOption } from "./ArchTag.svelte";
   import FontOptions from "./FontOptions.svelte";
   import GameFontFiles from "./GameFontFiles.svelte";
   import GameFontMap from "./GameFontMap.svelte";
   import GameSubtitles from "./GameSubtitles.svelte";
   import GameLaunchOptions from "./GameLaunchOptions.svelte";
-  import { revealC } from "../lib/reveal";
+  import { permissionBlocked } from "../lib/android-access.svelte";
+  import { revealC, revealGame } from "../lib/reveal";
   import { t } from "../lib/i18n.svelte";
   import { untrack } from "svelte";
+  import { preview } from "../lib/bridge";
   import { device } from "../lib/device.svelte";
   import PhoneSettingsHeader from "./PhoneSettingsHeader.svelte";
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
+  import { pictureSummary } from "../lib/upscaling.svelte";
+  import DisplaySelect from "./DisplaySelect.svelte";
   import UpscalingSelect from "./UpscalingSelect.svelte";
   import SettingsSeg from "./SettingsSeg.svelte";
   import {
@@ -20,10 +26,10 @@
     formatAspect,
     formatZoom,
   } from "../lib/custom-frame";
-  import { revealFolder, type OverrideKey } from "../lib/fake-settings";
+  import { type OverrideKey } from "../lib/fake-settings";
   import Cover from "./Cover.svelte";
   import GamePlaces from "./GamePlaces.svelte";
-  import { appearance } from "../lib/prefs.svelte";
+  import { appearance, displayEffects } from "../lib/prefs.svelte";
   import { nav } from "../lib/nav.svelte";
   import { GameForm } from "../lib/settings-form.svelte";
   import type { Codepage } from "../lib/host";
@@ -74,30 +80,49 @@
         <span class="t">{t("主程序")}</span>
         <label class="selw mono-sel">
           <span class="sel-label">{form.exe}</span>
+          <ArchTag arch={form.archOf(form.exe)} />
           {@render chevron()}
           <select aria-label={t("主程序")} onchange={(e) => form.setExe(e.currentTarget.value)}>
             {#each form.exes as exe (exe)}
-              <option value={exe} selected={exe === form.exe}>{exe}</option>
+              <option value={exe} selected={exe === form.exe}>{exeOption(exe, form.archOf(exe))}</option>
             {/each}
           </select>
         </label>
       </div>
       {#if !game.setup}<GameLaunchOptions {form} />{/if}
-      <div class="row" style="min-height: 68px">
-        <span class="t" style="display: flex; flex-direction: column; gap: 3px">
-          <span>{t("编码")}</span>
-          <span class="enc ellipsis" lang={game.codepage === 950 ? "zh-TW" : game.codepage === 936 ? "zh-CN" : "ja"}>{form.encPreview}</span>
-        </span>
-        <label class="selw">
-          <span class="sel-label">{game.codepage === 936 ? t("简体中文") : game.codepage === 950 ? t("繁体中文") : t("日文")}</span>
-          {@render chevron()}
-          <select aria-label={t("编码")} value={String(game.codepage)} onchange={(e) => form.setCodepage(Number(e.currentTarget.value) as Codepage)}>
-            <option value="932">{t("日文")}</option>
-            <option value="936">{t("简体中文")}</option>
-            <option value="950">{t("繁体中文")}</option>
-          </select>
-        </label>
-      </div>
+      {#if !device.windowsNative}
+        <div class="row">
+          <span class="t" style="display: flex; flex-direction: column; gap: 3px">
+            <span>{t("编码")}</span>
+            <span class="enc ellipsis" lang={game.codepage === 950 ? "zh-TW" : game.codepage === 936 ? "zh-CN" : "ja"}>{form.encPreview}</span>
+          </span>
+          <label class="selw">
+            <span class="sel-label">{game.codepage === 936 ? t("简体中文") : game.codepage === 950 ? t("繁体中文") : t("日文")}</span>
+            {@render chevron()}
+            <select aria-label={t("编码")} value={String(game.codepage)} onchange={(e) => form.setCodepage(Number(e.currentTarget.value) as Codepage)}>
+              <option value="932">{t("日文")}</option>
+              <option value="936">{t("简体中文")}</option>
+              <option value="950">{t("繁体中文")}</option>
+            </select>
+          </label>
+        </div>
+      {/if}
+      {#if device.windowsNative && !game.setup}
+        <div class="row">
+          <span class="t">{t("跨设备游玩")}</span>
+          <button class="quiet" onclick={() => nav.go({ name: "save-sync" }, { shareGame: game.id })}>
+            {t("发送到已配对设备")}
+          </button>
+        </div>
+      {/if}
+      {#if device.saveSets}
+        <div class="row">
+          <span class="t">{t("存档")}</span>
+          <button class="quiet" style="margin-right: var(--outdent)" onclick={() => nav.go({ name: "game-saves", gameId: game.id })}>
+            {t("管理存档")}
+          </button>
+        </div>
+      {/if}
       {#if device.gameView || device.simulated}
         <div class="row">
           <span class="t">{t("光盘")}</span>
@@ -107,25 +132,29 @@
           <div class="row sm">
             <span class="drv">{GameForm.LETTERS[i] ?? `#${i + 1}`}</span>
             <span class="disc ellipsis">{disc}</span>
-            <button class="quiet" style="margin-right: var(--outdent, -12px)" aria-label={t("移除 {0}", disc)} onclick={() => form.removeDisc(i)}>{t("移除")}</button>
+            <button class="quiet" style="margin-right: var(--outdent)" aria-label={t("移除 {0}", disc)} onclick={() => form.removeDisc(i)}>{t("移除")}</button>
           </div>
         {/each}
         <div class="row sm">
-          <button class="quiet" style="margin-left: var(--outdent, -12px)" onclick={() => form.addDisc()} disabled={form.discsFull}>{t("添加光盘镜像…")}</button>
+          <button class="quiet" style="margin-left: var(--outdent)" onclick={() => form.addDisc()} disabled={form.discsFull}>{t("添加光盘镜像…")}</button>
         </div>
+      {/if}
+      {#if device.canLaunch || preview}
         <div class="row">
           <span class="t">{t("运行其他文件")}</span>
           {#if form.otherRunHint}
             <span class="val ellipsis" style="font-size: 12px">{form.otherRunHint}</span>
           {/if}
-          <button class="quiet" style="margin-right: var(--outdent, -12px)" onclick={() => nav.go({ name: "game-run", gameId: game.id })}>
+          <button class="quiet" style="margin-right: var(--outdent)" onclick={() => nav.go({ name: "game-run", gameId: game.id })}>
             {t("打开…")}
           </button>
         </div>
+      {/if}
+      {#if device.gameView || device.simulated}
         <div class="row">
           <span class="t">{t("高级设置")}</span>
           {#if form.advancedCount}<span class="val" style="font-size: 12px">{t("已单独设置 {0} 项", form.advancedCount)}</span>{/if}
-          <button class="quiet" style="margin-right: -12px" onclick={() => nav.go({ name: "game-advanced", gameId: game.id })}>
+          <button class="quiet" style="margin-right: var(--outdent)" onclick={() => nav.go({ name: "game-advanced", gameId: game.id })}>
             {t("打开…")}
           </button>
         </div>
@@ -135,80 +164,93 @@
 
     {#if !game.setup}<GameSubtitles {form} />{/if}
 
-    <section class="sec" aria-labelledby="pg-view">
-      <h2 id="pg-view">{t("画面")}</h2>
-      {#if device.gameView || device.simulated}
-        <div class="row" class:ov={form.overridden("scale") || form.overridden("customAspect") || form.overridden("customZoom")}>
-          {@render head("scale", t("缩放"))}
-          <SettingsSeg
-            variant="phone-sheet"
-            label={t("缩放")}
-            value={form.value("scale")}
-            onpick={(v) => form.pick("scale", v)}
-            options={device.touch
-              ? [
-                  { value: "fit", label: t("适应") },
-                  { value: "int", label: t("整数倍") },
-                  { value: "stretch", label: t("拉伸") },
-                  { value: "custom", label: t("自定义") },
-                ]
-              : [
-                  { value: "fit", label: t("适应") },
-                  { value: "int", label: t("整数倍") },
-                  { value: "stretch", label: t("拉伸") },
-                ]}
-          />
-        </div>
-        {#if device.touch && form.value("scale") === "custom"}
-          <div class="custom-frame">
-            <div class="cf-row">
-              <span class="cf-label">{t("目标比例")}</span>
-              <span class="val mono">{formatAspect(form.value("customAspect"))}</span>
-            </div>
-            <div class="cf-presets">
-              {#each ASPECT_PRESETS as p (p.label)}
-                <button
-                  type="button"
-                  class="quiet cf-pill"
-                  class:on={Math.abs(form.value("customAspect") - p.aspect) <= 12}
-                  onclick={() => form.pick("customAspect", p.aspect)}
-                >{p.label}</button>
-              {/each}
-            </div>
-            <input
-              class="cf-range"
-              type="range"
-              min={CUSTOM_ASPECT_MIN}
-              max={CUSTOM_ASPECT_MAX}
-              step={10}
-              value={form.value("customAspect")}
-              aria-label={t("目标比例")}
-              oninput={(e) => form.pick("customAspect", Number(e.currentTarget.value))}
-            />
-            <div class="cf-row">
-              <span class="cf-label">{t("画面大小")}</span>
-              <span class="val mono">{formatZoom(form.value("customZoom"))}</span>
-            </div>
-            <input
-              class="cf-range"
-              type="range"
-              min={CUSTOM_ZOOM_MIN}
-              max={CUSTOM_ZOOM_MAX}
-              step={10}
-              value={form.value("customZoom")}
-              aria-label={t("画面大小")}
-              oninput={(e) => form.pick("customZoom", Number(e.currentTarget.value))}
+    {#if device.embedded}
+      <section class="sec" aria-labelledby="pg-view">
+        <h2 id="pg-view">{t("画面")}</h2>
+        {#if device.gameView || device.simulated}
+          <div class="row" class:ov={form.overridden("scale") || form.overridden("customAspect") || form.overridden("customZoom")}>
+            {@render head("scale", t("缩放"))}
+            <SettingsSeg
+              variant="phone-sheet"
+              label={t("缩放")}
+              value={form.value("scale")}
+              onpick={(v) => form.pick("scale", v)}
+              options={device.touch
+                ? [
+                    { value: "fit", label: t("适应") },
+                    { value: "int", label: t("整数倍") },
+                    { value: "stretch", label: t("拉伸") },
+                    { value: "custom", label: t("自定义") },
+                  ]
+                : [
+                    { value: "fit", label: t("适应") },
+                    { value: "int", label: t("整数倍") },
+                    { value: "stretch", label: t("拉伸") },
+                  ]}
             />
           </div>
+          {#if device.touch && form.value("scale") === "custom"}
+            <div class="custom-frame">
+              <div class="cf-row">
+                <span class="cf-label">{t("目标比例")}</span>
+                <span class="val mono">{formatAspect(form.value("customAspect"))}</span>
+              </div>
+              <div class="cf-presets">
+                {#each ASPECT_PRESETS as p (p.label)}
+                  <button
+                    type="button"
+                    class="quiet cf-pill"
+                    class:on={Math.abs(form.value("customAspect") - p.aspect) <= 12}
+                    onclick={() => form.pick("customAspect", p.aspect)}
+                  >{p.label}</button>
+                {/each}
+              </div>
+              <input
+                class="cf-range"
+                type="range"
+                min={CUSTOM_ASPECT_MIN}
+                max={CUSTOM_ASPECT_MAX}
+                step={10}
+                value={form.value("customAspect")}
+                aria-label={t("目标比例")}
+                oninput={(e) => form.pick("customAspect", Number(e.currentTarget.value))}
+              />
+              <div class="cf-row">
+                <span class="cf-label">{t("画面大小")}</span>
+                <span class="val mono">{formatZoom(form.value("customZoom"))}</span>
+              </div>
+              <input
+                class="cf-range"
+                type="range"
+                min={CUSTOM_ZOOM_MIN}
+                max={CUSTOM_ZOOM_MAX}
+                step={10}
+                value={form.value("customZoom")}
+                aria-label={t("画面大小")}
+                oninput={(e) => form.pick("customZoom", Number(e.currentTarget.value))}
+              />
+            </div>
+          {/if}
         {/if}
-      {/if}
-      <div class="row" class:ov={form.overridden("filter")}>
-        {@render head("filter", t("超分辨率"))}
-        <UpscalingSelect value={form.overridden("filter") ? form.value("filter") : "inherit"}
-          inherit={form.global.filter}
-          onpick={(v) => v === "inherit" ? form.reset("filter") : form.pick("filter", v)} />
-      </div>
-    </section>
+        <SettingsDisclosure collapsible={device.gameView || preview} label={t("画面效果")} value={pictureSummary(form.value("filter"), setup.overrides)}>
+          <div class="row" class:ov={form.overridden("filter")}>
+            {@render head("filter", t("超分辨率"))}
+            <UpscalingSelect value={form.overridden("filter") ? form.value("filter") : "inherit"}
+              inherit={form.global.filter}
+              onpick={(v) => v === "inherit" ? form.reset("filter") : form.pick("filter", v)} />
+          </div>
+          {#if device.gameView || preview}
+            {#each displayEffects as { key, label, options } (key)}
+              <div class="row" class:ov={form.overridden(key)}>
+                {@render head(key, t(label))}
+                <DisplaySelect label={t(label)} {options} value={setup.overrides[key] ?? "inherit"}
+                  inherit={form.global[key]} onpick={(v) => v === "inherit" ? form.reset(key) : form.pick(key, v)} />
+              </div>
+            {/each}
+          {/if}
+        </SettingsDisclosure>
+      </section>
+    {/if}
 
     {#if device.gameView || device.simulated}
       <section class="sec" aria-labelledby="pg-font">
@@ -295,7 +337,7 @@
             <span>{t("打开 C 盘")}</span>
           </button>
         {/if}
-        <button class="link" onclick={() => revealFolder(game.path)}>
+        <button class="link" disabled={game.offline !== null || permissionBlocked(game)} onclick={() => revealGame(game)}>
           <svg class="ic" width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"></path></svg>
           <span>{t("打开所在文件夹")}</span>
         </button>
@@ -374,13 +416,33 @@
     padding-block: calc(var(--inline-gap) / 2);
     align-items: center;
     gap: 10px;
-    min-height: 56px;
+    min-height: var(--row-height);
     border-bottom: 1px solid var(--line);
-    font-size: 15px;
+    font-size: var(--row-size);
   }
   .row > .quiet:last-child:not(:first-child) { margin-left: auto; }
+  :global(.settings-disclosure) .row {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  :global(.settings-disclosure) .t {
+    flex-shrink: 0;
+    max-width: 38%;
+  }
+  :global(.settings-disclosure) .row.ov {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 8px;
+  }
+  :global(.settings-disclosure) .row.ov .t {
+    grid-column: 1 / -1;
+    max-width: none;
+  }
+  :global(.settings-disclosure) .row.ov .rst {
+    grid-area: 2 / 2;
+  }
   .row.sm {
-    min-height: 52px;
+    min-height: var(--row-height-sm);
   }
   .t {
     position: relative;
@@ -465,6 +527,8 @@
     cursor: pointer;
   }
   .selw.mono-sel {
+    flex-shrink: 1;
+    max-width: 232px;
     font-family: var(--font-mono);
   }
   .selw:has(select:focus-visible) {
@@ -547,15 +611,15 @@
     color: var(--fg2);
   }
 
-  /* The board's quiet button: a 44px touch pill with a dimmed disabled state. */
+  /* The board's quiet button: a pill with a dimmed disabled state. */
   .quiet {
     box-sizing: border-box;
-    height: 44px;
-    padding: 0 12px;
+    min-height: var(--action-height);
+    padding: 0 var(--action-padding);
     display: flex;
     align-items: center;
-    border-radius: 22px;
-    font-size: 14px;
+    border-radius: var(--radius-pill);
+    font-size: var(--action-size);
     white-space: nowrap;
   }
   .quiet:active {

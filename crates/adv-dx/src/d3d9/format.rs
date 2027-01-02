@@ -10,6 +10,9 @@ use xxhash_rust::xxh3::Xxh3;
 // D3DFORMAT names run from the most significant channel to the least:
 // https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dformat
 
+pub(super) fn planar_420(format: u32) -> bool {
+    matches!(&format.to_le_bytes(), b"I420" | b"IYUV" | b"YV12" | b"NV12")
+}
 pub(super) const L8: u32 = 50;
 pub(super) const DXT1: u32 = u32::from_le_bytes(*b"DXT1");
 pub(super) const DXT2: u32 = u32::from_le_bytes(*b"DXT2");
@@ -92,7 +95,8 @@ fn target_encoding(format: u32) -> Option<TexelFormat> {
 }
 
 pub(super) fn convertible(source: u32, destination: u32) -> bool {
-    target_encoding(source).is_some_and(|s| Some(s) == target_encoding(destination))
+    (planar_420(source) && matches!(destination, 21 | 22))
+        || target_encoding(source).is_some_and(|s| Some(s) == target_encoding(destination))
 }
 
 pub(super) fn is_supported_texture(format: u32) -> bool {
@@ -139,8 +143,8 @@ pub(super) fn storage(gpu: &Gpu, format: u32, usage: Usage) -> Option<Storage> {
         Usage::RenderTarget => target_encoding(format).filter(|&t| gpu.supports_color_target(t))?,
         Usage::Plain => {
             // Plain surfaces expose packed lock bytes over an expanded image.
-            if !cpu_surface(format)
-                || texel(format) == Some(A8)
+            if ((!cpu_surface(format) && !planar_420(format))
+                || texel(format) == Some(A8))
                 || !gpu.supports_color_target(Bgra8)
             {
                 return None;
@@ -257,12 +261,12 @@ pub(super) fn span(format: u32, pitch: u32, width: u32, height: u32) -> Option<u
 /// `address`, as text records name them (WINE-UNIX-8).
 pub(super) fn plane(
     format: u32,
-    address: u32,
+    address: u64,
     pitch: u32,
     (width, height): (u32, u32),
 ) -> Option<adv_machine::text_records::Plane> {
     Some(adv_machine::text_records::Plane {
-        bits: address,
+        bits: u32::try_from(address).ok()?,
         stride: pitch as i32,
         bpp: bytes(format)? * 8,
         origin: [0, 0],
@@ -271,6 +275,13 @@ pub(super) fn plane(
 }
 
 pub(super) fn length(format: u32, width: u32, height: u32) -> Option<u32> {
+    if planar_420(format) {
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return None;
+        }
+        let luma = width.checked_mul(height)?;
+        return (luma > 0 && luma <= 16 * 1024 * 1024).then(|| luma + luma / 2);
+    }
     pitch(format, width)?
         .checked_mul(row_count(format, height))
         .filter(|&n| n > 0 && n <= 64 * 1024 * 1024)
@@ -286,9 +297,9 @@ pub(super) fn covers(rectangle: Rect, image: &Image) -> bool {
 /// Sparse content probe over whole uploads larger than 4 KiB; matching probes
 /// gate the full `xxh3` pass in `dirty::next` without risking false matches.
 pub(super) fn sample_probe(
-    cpu: &dyn adv_cpu::backend::Guest,
+    mem: &dyn adv_cpu::GuestMem,
     scratch: &mut Vec<u8>,
-    (format, address, pitch): (u32, u32, u32),
+    (format, address, pitch): (u32, u64, u32),
     (width, height): (u32, u32),
 ) -> Option<u128> {
     let row_bytes = self::pitch(format, width)?;
@@ -303,12 +314,12 @@ pub(super) fn sample_probe(
     for k in 0..8u32 {
         let y = if rows > 1 { k * (rows - 1) / 7 } else { 0 };
         let x = k * row_bytes.saturating_sub(slice_len) / 7;
-        let at = address + y * pitch + x;
-        let slice = if let Some(slice) = cpu.shared_bytes(at, slice_len as usize) {
+        let at = address.checked_add(u64::from(y) * u64::from(pitch) + u64::from(x))?;
+        let slice = if let Some(slice) = mem.shared_bytes(at, slice_len as usize) {
             slice
         } else {
             scratch.resize(slice_len as usize, 0);
-            cpu.read(at, scratch).ok()?;
+            mem.read(at, scratch).ok()?;
             scratch.as_slice()
         };
         hash.update(slice);
@@ -320,16 +331,16 @@ pub(super) fn sample_probe(
 /// when its image stores the guest format and expanding to BGRA8 otherwise.
 /// The caller has checked that the complete source rectangle is readable.
 pub(super) fn snapshot(
-    cpu: &dyn adv_cpu::backend::Guest,
+    mem: &dyn adv_cpu::GuestMem,
     gpu: &mut adv_device::gpu::Gpu,
     admission: &mut u64,
     scratch: &mut Vec<u8>,
-    source: (u32, u32, u32),
+    source: (u32, u64, u32),
     size: (u32, u32),
     destination: (&Image, Rect),
 ) -> Option<(super::Pixels, u32)> {
     snapshot_with_hash(
-        cpu,
+        mem,
         gpu,
         admission,
         scratch,
@@ -341,11 +352,11 @@ pub(super) fn snapshot(
 }
 
 pub(super) fn snapshot_with_hash(
-    cpu: &dyn adv_cpu::backend::Guest,
+    mem: &dyn adv_cpu::GuestMem,
     gpu: &mut adv_device::gpu::Gpu,
     admission: &mut u64,
     scratch: &mut Vec<u8>,
-    source: (u32, u32, u32),
+    source: (u32, u64, u32),
     size: (u32, u32),
     destination: (&Image, Rect),
     hash_whole: bool,
@@ -365,7 +376,7 @@ pub(super) fn snapshot_with_hash(
         let row_bytes = self::pitch(format, width)?;
         if pitch == row_bytes
             && let Some(total) = row_bytes.checked_mul(height)
-            && let Some(all) = cpu.shared_bytes(address, total as usize)
+            && let Some(all) = mem.shared_bytes(address, total as usize)
         {
             let staged = if let Some(hash) = &mut hash {
                 gpu.stage_bytes_with(row_bytes, height, all, |chunk| hash.update(chunk))
@@ -379,12 +390,14 @@ pub(super) fn snapshot_with_hash(
         let staged = gpu
             .stage(row_bytes, height, |write| {
                 for y in 0..height {
-                    let at = address + y * pitch;
-                    let row = if let Some(row) = cpu.shared_bytes(at, row_bytes as usize) {
+                    let at = address
+                        .checked_add(u64::from(y) * u64::from(pitch))
+                        .ok_or(())?;
+                    let row = if let Some(row) = mem.shared_bytes(at, row_bytes as usize) {
                         row
                     } else {
                         scratch.resize(row_bytes as usize, 0);
-                        cpu.read(at, scratch).map_err(drop)?;
+                        mem.read(at, scratch).map_err(drop)?;
                         scratch.as_slice()
                     };
                     if let Some(hash) = &mut hash {
@@ -401,7 +414,7 @@ pub(super) fn snapshot_with_hash(
     }
     let required = span(format, pitch, width, height)?;
     let mut pixels = vec![0; required as usize];
-    cpu.read(address, &mut pixels).ok()?;
+    mem.read(address, &mut pixels).ok()?;
     let compressed = is_compressed(format);
     if compressed && let Some(hash) = &mut hash {
         // Hash the 4x-8x smaller compressed guest blocks (domain-tagged with
@@ -619,17 +632,22 @@ mod tests {
             h: 1,
         };
         let mut capture = || {
-            snapshot(
-                &fixture.m.cpu,
-                gpu,
-                &mut state.upload_admission,
-                &mut state.upload_scratch,
-                (21, address, 4),
-                (1, 1),
-                (&image, part),
-            )
-            .unwrap()
-            .0
+            let address = u64::from(address);
+            fixture.m.with_service_env(|env| {
+                let state = env.ext.get_mut::<super::super::State>();
+                let gpu = state.gpu.as_mut().unwrap();
+                snapshot(
+                    env.vm.mem(),
+                    gpu,
+                    &mut state.upload_admission,
+                    &mut state.upload_scratch,
+                    (21, address, 4),
+                    (1, 1),
+                    (&image, part),
+                )
+                .unwrap()
+                .0
+            })
         };
         let first = capture();
         let second = capture();
@@ -813,18 +831,24 @@ mod tests {
             h: img.height(),
         };
         let mut snap = |fmt, addr, pitch, img: &Image| -> u128 {
-            let key = snapshot(
-                &fixture.m.cpu,
-                gpu,
-                &mut state.upload_admission,
-                &mut state.upload_scratch,
-                (fmt, addr, pitch),
-                (img.width(), img.height()),
-                (img, whole(img)),
-            )
-            .unwrap()
-            .0
-            .key();
+            let key = fixture
+                .m
+                .with_service_env(|env| {
+                    let state = env.ext.get_mut::<super::super::State>();
+                    let gpu = state.gpu.as_mut().unwrap();
+                    snapshot(
+                        env.vm.mem(),
+                        gpu,
+                        &mut state.upload_admission,
+                        &mut state.upload_scratch,
+                        (fmt, u64::from(addr), pitch),
+                        (img.width(), img.height()),
+                        (img, whole(img)),
+                    )
+                    .unwrap()
+                    .0
+                })
+                .key();
             match key {
                 UploadKey::Content(digest) => digest,
                 UploadKey::Admission(_) => panic!("expected content digest for whole DXT upload"),

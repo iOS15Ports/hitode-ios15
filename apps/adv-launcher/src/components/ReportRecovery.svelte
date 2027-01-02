@@ -3,13 +3,18 @@
   import { androidStorage } from "../lib/android-access.svelte";
   import { inTauri } from "../lib/bridge";
   import { failures } from "../lib/failures.svelte";
-  import { importRuntimeComponent, installRuntimeComponent, libraryInspect, pickComponentFile } from "../lib/host";
+  import { libraryInspect, pickComponentFile } from "../lib/host";
   import { t } from "../lib/i18n.svelte";
   import type { LaunchProblem } from "../lib/launch-problem";
+  import { runs } from "../lib/launch.svelte";
   import { library } from "../lib/library.svelte";
   import { nav } from "../lib/nav.svelte";
   import { openIssueTemplate, type ReportForm } from "../lib/report-form.svelte";
+  import { COMPONENT_SOURCES, type ComponentId } from "../lib/redist";
+  import { runtimeInstall } from "../lib/runtime-install.svelte";
+  import { cloudSync } from "../lib/save-sync.svelte";
   import { recoverPendingTransaction } from "../lib/saves.svelte";
+  import ComponentProgress from "./ComponentProgress.svelte";
   import Icon from "./Icon.svelte";
 
   let { gameId, problem, form, recovering = $bindable(false) }: {
@@ -21,10 +26,15 @@
   const recovery = $derived(problem.recovery);
   const busy = $derived(form?.sending || recovering);
   const retryOnly = $derived(!form && !recovery && problem.situation === "crash");
+  const installing = $derived(typeof recovery === "object" && recovering && runtimeInstall.step !== null);
   let registryFile = $state("");
   let error = $state("");
   let active = true;
-  onDestroy(() => { active = false; });
+  onDestroy(() => {
+    active = false;
+    // Nothing would show a download that went on.
+    if (installing) runtimeInstall.cancel();
+  });
 
   // The registry hint is optional. It must not delay the form or navigate on completion.
   $effect(() => {
@@ -37,8 +47,16 @@
     return () => { live = false; };
   });
 
+  /** Starts again what failed, which need not be the game's main program. */
   function retry(skipSync = false) {
-    nav.replace({ name: "launch", gameId, skipSync });
+    const { exe } = problem;
+    if (exe && /\.(bat|cmd)$/i.test(exe)) {
+      // A script runs behind the run page, which opened this one.
+      nav.back();
+      runs.runScript(gameId, exe);
+      return;
+    }
+    nav.replace({ name: "launch", gameId, skipSync, ...(exe ? { exe } : {}) });
   }
 
   async function repair(action: () => Promise<unknown>) {
@@ -61,11 +79,10 @@
     return recovered;
   }
 
-  async function importComponent(id: string) {
+  async function importComponent(id: ComponentId) {
     const path = await pickComponentFile();
     if (!path || !active) return false;
-    await importRuntimeComponent(id, path);
-    return true;
+    return runtimeInstall.install(id, path);
   }
 </script>
 
@@ -81,9 +98,9 @@
     {#if retryOnly}{@render retryButton()}{/if}
   </div>
   {#if typeof recovery === "object"}
-    <small>{t(recovering ? "正在安装运行库" : "从微软官方获取并安装到共享环境，所有游戏只需一次。")}</small>
+    <small>{t(COMPONENT_SOURCES[recovery.id])}</small>
   {:else if recovery === "sync-error"}
-    <small>{t("同步凭据、加密口令或云端仓库状态异常，仍可先使用本机存档启动。")}</small>
+    <small>{t("云同步异常，仍可使用本机存档启动。")}</small>
   {:else if recovery === "save-tx"}
     <small>{t("原存档已安全备份，恢复后即可继续。")}</small>
   {:else if registryFile}
@@ -97,10 +114,13 @@
     <small>{t(failures.stored ? "诊断报告已保存在本机" : "报告仅在本次打开期间可用，请立即导出")}</small>
   {/if}
   {#if error}<small role="alert">{error}</small>{/if}
+  {#if installing}<ComponentProgress />{/if}
   <div class="actions">
-    {#if typeof recovery === "object"}
+    {#if installing}
+      <button class="secondary" disabled={runtimeInstall.step?.stage === "install"} onclick={() => runtimeInstall.cancel()}>{t("取消下载")}</button>
+    {:else if typeof recovery === "object"}
       {@const id = recovery.id}
-      <button class="secondary" disabled={busy} onclick={() => repair(() => installRuntimeComponent(id))}>{t("安装并启动")}</button>
+      <button class="secondary" disabled={busy} onclick={() => repair(() => runtimeInstall.install(id))}>{t("安装并启动")}</button>
       <button class="secondary" disabled={busy} onclick={() => repair(() => importComponent(id))}>{t("从本地导入…")}</button>
     {:else if recovery === "permission"}
       <button class="secondary" disabled={busy} onclick={() => repair(() => androidStorage.request())}>{t("去授权")}</button>
@@ -110,14 +130,20 @@
       <button class="secondary" disabled={busy} onclick={() => repair(() => recoverPendingTransaction(gameId, "rollback"))}>{t("回滚原存档")}</button>
       <button class="secondary" disabled={busy} onclick={() => repair(() => recoverPendingTransaction(gameId, "retry"))}>{t("继续完成")}</button>
       <button class="quiet" disabled={busy} onclick={() => nav.replace({ name: "game-saves", gameId })}>{t("存档…")}</button>
+    {:else if recovery === "save-conflict"}
+      <button class="secondary" disabled={busy} onclick={() => nav.replace({ name: "game-saves", gameId })}>{t("存档…")}</button>
     {:else if recovery === "sync-error"}
       <button class="secondary" disabled={busy} onclick={() => retry(true)}>{t("使用本机存档启动")}</button>
-      <button class="quiet" disabled={busy} onclick={() => nav.replace({ name: "save-sync" })}>{t("存档同步设置…")}</button>
+      <button class="quiet" disabled={busy} onclick={() => nav.replace({ name: "save-sync" })}>{t("存档与同步设置…")}</button>
     {:else if registryFile}
       <button class="secondary" disabled={busy} onclick={() => nav.replace({ name: "game-run", gameId })}>{t("脚本与注册表…")}</button>
     {/if}
-    {#if !form && !retryOnly && recovery !== "save-tx"}{@render retryButton()}{/if}
-    {#if problem.situation === "no_start"}
+    {#if problem.situation === "save" && (cloudSync.enabled || recovery === "sync-error")}
+      <button class="quiet" disabled={busy}
+        onclick={() => nav.replace({ name: "save-sync" }, { browseCloud: true })}>{t("浏览云端存档（解密导出 ZIP）…")}</button>
+    {/if}
+    {#if !form && !retryOnly && !installing && recovery !== "save-tx"}{@render retryButton()}{/if}
+    {#if problem.situation === "no_start" && !installing}
       <button class="quiet" disabled={busy} onclick={() => nav.replace({ name: "game-settings", gameId })}>{t("此游戏的设置…")}</button>
     {/if}
     {#if form?.loadError}
@@ -154,7 +180,7 @@
   .retry { display: inline-flex; align-items: center; gap: var(--label-gap); }
   .reason { display: flex; align-items: flex-start; gap: var(--label-gap); color: var(--fg); font-size: var(--text-lead); }
   .reason :global(svg) { flex: none; color: var(--accent); }
-  small { font-size: var(--text-caption); color: var(--fg2); line-height: 1.5; }
+  small { font-size: var(--text-caption); color: var(--fg3); line-height: 1.5; }
   small[role="alert"] { color: var(--danger); }
   .actions { display: flex; flex-wrap: wrap; gap: var(--label-gap); margin-top: var(--nav-inset); }
   button { box-sizing: border-box; min-height: var(--control-height); font-size: var(--text-body); border-radius: var(--radius-control); }

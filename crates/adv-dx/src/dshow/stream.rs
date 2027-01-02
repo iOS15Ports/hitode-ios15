@@ -146,9 +146,10 @@ fn follow(env: &Env<'_>, mut out: u32) -> Option<End> {
         if pin.peer == 0 {
             return None;
         }
-        let Some(peer) = state.pins.get(&pin.peer) else {
+        let Some(peer) = super::filter::host_pin(env, pin.peer) else {
             return Some(End::Guest(out));
         };
+        let peer = &state.pins[&peer];
         let filter = state.filters.get(&peer.filter)?;
         match filter.role {
             Role::AudioRenderer => return Some(End::AudioRenderer),
@@ -382,6 +383,10 @@ pub(crate) fn apply_volume(env: &mut Env<'_>, graph: u32) {
     } else {
         (base, base * gain(g.balance))
     };
+    apply_gain(env, graph, [left, right]);
+}
+
+pub(super) fn apply_gain(env: &mut Env<'_>, graph: u32, gain: [f32; 2]) {
     let mut streams: Vec<u64> = state(env)
         .sessions
         .values()
@@ -391,7 +396,7 @@ pub(crate) fn apply_volume(env: &mut Env<'_>, graph: u32) {
     streams.extend(super::dmo::audio_streams(env, graph));
     if let Some(sound) = env.ext.try_get_mut::<Sound>() {
         for stream in streams {
-            sound.audio.set_stereo_gain(stream, [left, right]);
+            sound.audio.set_stereo_gain(stream, gain);
         }
     }
 }
@@ -414,8 +419,9 @@ fn spawn(env: &mut Env<'_>, name: &str, id: u32) -> Result<(), String> {
         .map_err(|e| format!("{e:?}"))
 }
 
-/// A worker for `graph`'s asynchronous Run, as quartz's thread pool work.
-pub(super) fn spawn_async_run(
+/// A worker finishing `graph`'s asynchronous Pause or Run, as quartz's thread
+/// pool work.
+pub(super) fn spawn_cue(
     env: &mut Env<'_>,
     graph: u32,
     generation: u64,
@@ -423,10 +429,10 @@ pub(super) fn spawn_async_run(
 ) -> Outcome {
     let id = state(env).next_session;
     state(env).next_session += 1;
-    state(env).async_runs.insert(id, (graph, generation));
+    state(env).cues.insert(id, (graph, generation));
     let done = move |env: &mut Env<'_>, hr| {
         if hr != S_OK {
-            state(env).async_runs.remove(&id);
+            state(env).cues.remove(&id);
         }
         then(env, hr)
     };
@@ -438,10 +444,10 @@ pub(super) fn spawn_async_run(
             Box::new(move |env, results| done(env, results[0])),
         );
     }
-    match spawn(env, "dshow-run", id) {
+    match spawn(env, "dshow-cue", id) {
         Ok(()) => done(env, S_OK),
         Err(error) => {
-            log::warn!("DirectShow: graph run thread: {error}");
+            log::warn!("DirectShow: graph cue thread: {error}");
             done(env, E_FAIL)
         }
     }
@@ -485,8 +491,8 @@ pub(crate) fn thread_failed(env: &mut Env<'_>, id: u32, hr: u32) {
 
 pub(crate) fn thread_entry(env: &mut Env<'_>) -> Outcome {
     let id = env.arg(0);
-    if let Some((graph, generation)) = state(env).async_runs.remove(&id) {
-        return graph::async_run(env, graph, generation);
+    if let Some((graph, generation)) = state(env).cues.remove(&id) {
+        return graph::finish_cue(env, graph, generation);
     }
     if state(env).audio_feeds.contains_key(&id) {
         return feed(env, id);
@@ -1287,7 +1293,10 @@ fn deliver(
 /// Other threads can redraw the same video between Receive calls. Keep the
 /// association on the stream so it ends with this segment or graph.
 #[cfg(feature = "gpu")]
-pub(crate) fn presented_video(env: &mut Env<'_>, device: (u64, u64)) -> Option<(u32, u32)> {
+pub(crate) fn presented_video(
+    env: &mut adv_machine::ServiceEnv<'_>,
+    device: (u64, u64),
+) -> Option<(u32, u32)> {
     let state = env.ext.try_get_mut::<State>()?;
     for stream in state.sessions.values_mut() {
         if stream.stopping || stream.ended {
@@ -1711,7 +1720,7 @@ mod tests {
     use adv_machine::Machine;
 
     use super::*;
-    use crate::dshow::tests::{activate, env, machine, method, query};
+    use crate::dshow::tests::{activate, env, exporting, machine, method, query};
 
     const OUTPUT: u32 = 0x500000;
 
@@ -1963,7 +1972,8 @@ mod tests {
         for (pts, value) in [(0, 0.25), (24_000, 0.5)] {
             let position = graph::stream_position(&env(&mut m), graph);
             // frame_at can spend time decoding before process_update receives PCM.
-            m.sys.clock.advance_to(m.sys.clock.now_us() + 10_000);
+            let now = m.sys.clock.now_us();
+            m.sys.clock.advance_to(now + 10_000);
             let update = adv_device::media::Update {
                 video: None,
                 audio: vec![AudioFrame {
@@ -2194,10 +2204,11 @@ mod tests {
         assert_eq!(audio.stream().metrics().ends, 1);
     }
 
-    // spec: MEDIA-FAIL-3
+    // spec: MEDIA-FAIL-3, MEDIA-MF-2
     #[test]
     fn end_retries_pending_pcm_before_sending_end() {
         let (mut m, graph, audio, mut reader) = audio_session();
+        mf::tests::attach(&mut env(&mut m), graph);
         m.ext
             .get_mut::<State>()
             .sessions
@@ -2216,6 +2227,7 @@ mod tests {
         assert!(!s.ended);
         assert_eq!(s.pending_audio.len(), 1);
         assert_eq!(m.ext.get::<State>().graphs[&graph].completed, 0);
+        assert!(!mf::tests::ended(&mut env(&mut m)));
         let Outcome::Block { then, .. } = outcome else {
             panic!("PCM must retry")
         };
@@ -2227,6 +2239,7 @@ mod tests {
         reader.read(&mut [], 0);
         let s = &m.ext.get::<State>().sessions[&1];
         assert!(s.ended && s.pending_audio.is_empty());
+        assert!(mf::tests::ended(&mut env(&mut m)));
         // The first block, those filling the data queue, then the pending one.
         assert_eq!(audio.stream().metrics().queued_blocks, 129);
         assert_eq!(audio.stream().metrics().ends, 1);
@@ -2244,7 +2257,8 @@ mod tests {
         let control = query(&mut m, graph, IID_IMEDIACONTROL);
         assert_eq!(method(&mut m, "IMediaControl::Run", &[control]), S_OK);
         // Advance past any initial video PTS so both video and audio are due together.
-        m.sys.clock.advance_to(m.sys.clock.now_us() + 200_000);
+        let now = m.sys.clock.now_us();
+        m.sys.clock.advance_to(now + 200_000);
         let splitter = activate(&mut m, CLSID_MPEG1_SPLITTER, IID_IBASEFILTER);
         let feed_wake = m.sys.objects.insert(Object::Event {
             manual_reset: false,
@@ -2370,23 +2384,7 @@ mod tests {
     #[test]
     fn pump_host_never_returns_past_deadline_for_guest_session() {
         let (mut m, graph, _, _) = failure_session();
-        m.ext.insert(Host {
-            allocator: crate::interop::GuestAllocator {
-                allocate: |_, _| unreachable!(),
-                free: |_, _| unreachable!(),
-            },
-            open: |_, _, _| unreachable!(),
-            demux: |_, _, _| unreachable!(),
-            read: |_, _, _| unreachable!(),
-            close: |_, _| unreachable!(),
-            thread: |_, _| unreachable!(),
-            event: |_| unreachable!(),
-            signal: |_, _, _| unreachable!(),
-            post: |_, _| unreachable!(),
-            media_types: |_, _| unreachable!(),
-            sample: |_, _, _, _| unreachable!(),
-            export: |_, _, _| None,
-        });
+        m.ext.insert(exporting(|_, _, _| None));
         let now = m.sys.clock.now_us();
         let past = now.saturating_sub(50_000);
 

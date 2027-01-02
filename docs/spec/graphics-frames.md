@@ -6,7 +6,7 @@ ID prefix: GFX-PACE
 ID prefix: GFX-SWAP
 ID prefix: GFX-QUERY
 
-This spec covers GPU render passes, Direct3D 9 frame recording, frame pacing, the implicit swap chain and queries. [graphics.md](graphics.md) covers the rest of the graphics stack, and [README.md](README.md) explains the format.
+This spec covers GPU render passes, Direct3D 9 and 11 frame recording, frame pacing, swap chains and queries. [graphics.md](graphics.md) covers the rest of the graphics stack, and [README.md](README.md) explains the format.
 
 ## GPU render passes
 
@@ -40,12 +40,12 @@ Clipped clears MUST retain depth/stencil deferral independently of their color w
 
 ### GFX-REC-1 Ordered recording and flush boundaries
 
-**Rule**: D3D9 MUST validate new recorded commands synchronously and flush before Present, readback, GPU waits, Reset, release, or recording limits. Busy continuations MUST resume the unexecuted suffix without replaying successful commands. Execution-time device failure MUST persist until Reset and be reported by Present or TestCooperativeLevel.
+**Rule**: D3D9 MUST validate new recorded commands synchronously and flush before Present, GPU readback, GPU waits, Reset, release, or recording limits. Busy continuations MUST resume the unexecuted suffix without replaying successful commands. Execution-time device failure MUST persist until Reset and be reported by Present or TestCooperativeLevel.
 **Verification**: Test
 
 Recorded programmable draws capture guest streams and neutral geometry once, before the guest can mutate or release their sources. Immutable vertices and register snapshots are shared with bounds and sampling analysis. Backend byte packing and point expansion occur only when surviving commands execute. Shader selection and sampler slots can be reused independently of stream layout. The layout fixes the attributes and minimum bytes per stream. Each draw still checks current locks, strides and instance rates. Raster conversion and its fixed parameters may be shared across changes to vertex data, shader registers and image contents. Reuse MUST match the effective fixed state, primitive topology, vertex variant, target extent, depth and stencil availability and depth bias scale. Fixed texture levels, residency LOD and active stages MUST also match. Binding dependencies are cached until binding changes or resource destruction. Content writes resolve a slot once and index its current/base versions directly; retired slots can be reused. An indexed draw can reuse immutable, rebased indices when the guest index bytes and format match. Each draw MUST validate the current guest range, index bounds and signed base vertex. Index streams with no reuse over two sampled frames rest for 1, 2, 4… up to 64 frames. The vertex stream still starts at the adjusted minimum index. Offscreen unlocks may group changed tiles into at most 16 disjoint upload rectangles. Each rectangle MUST stay within the lock.
 
-Flush limits are 4096 commands or 64 MiB of upload and vertex data. Readback boundaries include GetRenderTargetData, GetFrontBufferData, GPU LockRect and GetDC; GetFrontBufferData captures the presented front surface or rejects invalid destinations.
+Flush limits are 4096 commands or 64 MiB of upload and vertex data. GPU readback boundaries include GetRenderTargetData (except a direct copy from an immutable upload under GFX-REC-10), GetFrontBufferData, GPU LockRect and GetDC; GetFrontBufferData captures the presented front surface or rejects invalid destinations.
 
 ### GFX-REC-2 Complete content identities and repeated frames
 
@@ -150,6 +150,20 @@ order, so earlier draws still read their original contents. Metal and Vulkan
 keep native views by description for the lifetime of their texture.
 ResolveSubresource requires a default-usage destination.
 
+A whole, single-slice copy to a CPU-readable staging texture with matching
+native layout can snapshot the source directly into a readback buffer.
+Map MUST wait for that copy or return DXGI_ERROR_WAS_STILL_DRAWING
+for DO_NOT_WAIT while it is pending. It MUST preserve guest row padding.
+When a GPU wake and a wait event are available, a blocking immediate-context
+Map parks only the calling guest thread. A caller holding the explicit
+multithread lock keeps its turn. Completion and cancellation of the GPU
+callback MUST both wake the host after publishing the result. On resume,
+Map rechecks object identities, output access and the latest copy before
+publishing. A protected context waits for a live lock owner to leave or
+exit. Cancelling a guest wait leaves the copy with the resource.
+A GPU read or partial write before Map uses that snapshot in queue order.
+After Map, the guest shadow supplies any image that missed the copy.
+
 ### GFX-REC-8 Frontend work counters
 
 **Rule**: Diagnostic counter builds MUST report retained bytes and lookups per draw, entries per successful StateBlock Apply, and dead frame/pass eliminations. They MUST report publication damage, queue submissions, upload and readback bytes, and constant-time maps for front-end comparisons. Ordinary builds MUST compile out work instrumentation.
@@ -175,9 +189,11 @@ Damage clipping remains a conservative region optimization under GFX-REC-4/5.
 
 ### GFX-REC-10 Detached render-target readback
 
-**Rule**: GetRenderTargetData into a plain system-memory surface MUST queue its copy in submission order and return before completion. LockRect, GetDC, surface export and another readback into that surface MUST wait for the copy first. Texture-level destinations and a busy readback lane MUST keep the blocking path.
+**Rule**: For plain system-memory surfaces, GetRenderTargetData MUST queue GPU copies in submission order and return before GPU completion. LockRect, GetDC, surface export and another readback into that surface MUST wait for the copy first. Texture-level destinations and a busy readback lane MUST keep the blocking path.
 Blocking readbacks MUST preserve the source pixels before another guest context can write them.
 **Verification**: Test
+
+A direct copy MAY use the last recorded full UpdateSurface on the same subresource and MUST preserve the target's alpha semantics.
 
 Readbacks into an unchanged destination baseline MUST transfer only the source damage since that baseline. Unknown damage MUST transfer the whole target. After a complete color clear to the same background as the destination baseline, damage MUST cover both the previous and new writes over that background. Partial clears accumulate with other writes. A different or unknown background requires a whole transfer on a changed version. Reused readback buffers need only invalidate the completed prefix, rounded to cache atoms. For native BGRA, the owner may publish directly from completed staging and MUST retain the mapping until the last checked guest write. The owner can borrow ordinary writable destination bytes once for all packed regions. Shared or watched destinations retain individual backend writes. When conversion is required, GPU completion wakes the owner to dispatch conversion. The background worker MUST copy and convert mapped staging pixels before the owner publishes them to guest memory. It MUST NOT wait for the GPU copy. Execution reports MUST include GPU readback bytes and bytes per completed frame.
 
@@ -188,14 +204,39 @@ Readbacks into an unchanged destination baseline MUST transfer only the source d
 
 Steady draws MUST reuse state, command and output-version identities without rehashing draw keys. DrawPrimitiveUP and DrawIndexedPrimitiveUP MUST compare the referenced bytes before reusing their immutable capture. A target whose retained entries are dropped unused, at frame end or by a flush, rests. The first such frame rests for none, later ones for 1, 2, 4… up to 64 frames, while its draws record directly. It then retains entries for one frame and attempts again. Any reuse ends the rest.
 
-Eligible direct fixed-layout captures MUST copy and hash stream bytes and gather bounds and sampling inputs in one visit per vertex. Warmed frame storage MUST admit these draws without allocations.
+Eligible direct fixed-layout captures MUST copy and hash stream bytes and gather bounds and sampling inputs in one visit per vertex. Warmed frame storage MUST admit these draws without allocations, except for the first draw that builds a shared read set.
 
 ### GFX-REC-13 Coalesced draw execution
 
 **Rule**: Adjacent commands in the execution plan with equal pipeline state, target and read versions MUST share a GPU draw when none reads an earlier write. Recording, versions and damage MUST stay per command.
 **Verification**: Test
 
+A draw MAY join an earlier run past draws with the same inputs. Its conservative bounds MUST be disjoint from each of theirs, and no query may separate them. Overlapping draws MUST keep their order.
+
 Runs require equal effective scissors and fit within the existing neutral draw limits. Inclusive line endpoints keep their ordered submissions. A run of one retains its original topology and indices.
+
+### GFX-REC-14 Repeated D3D11 commands
+
+**Rule**: A D3D11 command MAY be omitted only when the GPU already holds its results.
+It MUST repeat the previous frame's command on inputs with the same contents.
+Commands MUST be compared field by field and byte by byte, never by a digest alone.
+A readback of contents that were already read back MUST publish the same bytes.
+Frame verification MUST execute every command.
+**Verification**: Test
+
+Each allocation has a version, which names its contents. A command at the same place of the frame, over the same versions, gives its outputs the versions it gave them in the previous frame. Every other write gives an unused version. An allocation that ends a frame with the version the GPU holds needs no writes, unless a command that runs reads an earlier version. Dispatches, query draws and contents the GPU wrote to a bound buffer never repeat.
+
+Frames that change in full are not followed. After one of them, 1, 2, 4… up to 16 frames pass through without comparison, versions or retained commands. A compared frame that mostly repeats resets the count.
+
+### GFX-REC-15 Limited D3D11 execution
+
+**Rule**: When a D3D11 frame changes part of a target, its commands MUST run only where the result can differ from the previous frame.
+Every pixel outside that region MUST already hold the frame's final contents. A target whose region cannot be proven MUST be drawn whole.
+**Verification**: Test
+
+The region holds the bounds of each command that only one of the two frames has. Bounds come from the vertex shader, which runs on the CPU for at most 512 vertices when a bound is needed. Vertices the CPU cannot place give the scissor. A change in a sampled target moves through copies, resolves, and draws that sample it at an axis-aligned vertex output. Any other read changes the whole draw.
+
+The region is known only if the target's first command replaces it whole. Commands run in at most four rectangles on the render-area grid, and one that touches none is omitted. A target with a command that cannot be divided runs whole, as does one whose earlier contents another command reads. Depth and stencil have separate versions once a command names one of them.
 
 ### GFX-PACE-1 Vsync-locked refresh boundaries
 
@@ -245,25 +286,44 @@ prevents admission. A busy submission MUST preserve pending commands without
 advancing the refresh boundary or replaying completed work. The latency setting accepts 1–30 within the shared
 queue limit, with zero restoring the default of three.
 
-### GFX-SWAP-1 Implicit swap chain
+### GFX-SWAP-1 Implicit and additional swap chains
 
-**Rule**: `GetSwapChain(0)` MUST return one stable, AddRef'd `IDirect3DSwapChain9` identity retained internally until device destruction. Its presentation, backbuffer, display mode and front-buffer capture methods MUST use the device's existing behavior, including pacing and damage. Higher indices MUST return `D3DERR_INVALIDCALL`, and additional swap chains MUST return `D3DERR_NOTAVAILABLE`.
+**Rule**: `GetSwapChain(0)` MUST return one stable, AddRef'd `IDirect3DSwapChain9` identity retained internally until device destruction. `CreateAdditionalSwapChain` MUST create windowed swap chains with independent back buffers, parameters, front buffers and presentation counts. `GetSwapChain` indices above zero MUST return `D3DERR_INVALIDCALL`.
 **Verification**: Test
+**Basis**: Observed on Windows 11.
 
 `QueryInterface` supports `IUnknown` and `IDirect3DSwapChain9`. On Ex devices
 the same object supports `IDirect3DSwapChain9Ex` and counts successful
-presentations through both interfaces. Fullscreen `DONOTFLIP` waits without
+presentations independently per swap chain. Fullscreen `DONOTFLIP` waits without
 publishing or incrementing the count. Public references
-retain the device; `GetDevice` adds a device reference. `GetPresentParameters`
-returns the normalized device parameters, including after Reset. `CreateDevice`
-and `Reset` accept and preserve the advisory `D3DPRESENTFLAG_VIDEO` bit.
+retain the device; `GetDevice` adds a device reference. `GetContainer` on a
+back buffer returns its owning swap chain. `GetPresentParameters`
+returns the normalized parameters, including after Reset on the implicit chain.
+`CreateAdditionalSwapChain` rejects fullscreen requests, null or unwritable
+parameters, and unknown windows with `D3DERR_INVALIDCALL`. A size taken from a
+window without a drawing area returns `E_INVALIDARG`. Unsupported
+presentation parameters return `D3DERR_NOTAVAILABLE`. An additional swap chain
+owns its back-buffer surfaces so a held back buffer outlives the chain.
+Non-Ex `Reset` rejects live additional swap chains; `ResetEx` preserves them.
+An additional swap chain can present inside a scene.
+`CreateDevice`, `CreateAdditionalSwapChain` and `Reset` accept and preserve the
+advisory `D3DPRESENTFLAG_VIDEO` bit.
 Both `GetRasterStatus` methods use the host display phase, or machine-clock
 refresh phase, with one modeled blanking line after the visible rows; sustained
 busy-wait polling yields in bounded timed steps up to the vertical blank
 boundary and delivers `InVBlank` on wakeup so narrow blanking windows are not
-missed. Nonzero Present flags are unsupported.
-After Present, both GetFrontBufferData methods MUST capture the last successfully submitted image for DISCARD, FLIP and COPY. Later writes stay invisible until submission. The destination MUST be an unlocked A8R8G8B8 system-memory surface matching the submitted extent.
+missed. Base `IDirect3DSwapChain9::Present` accepts `D3DPRESENT_DONOTWAIT`,
+`D3DPRESENT_LINEAR_CONTENT` and `D3DPRESENT_VIDEO_RESTRICT_TO_MONITOR`; other
+nonzero flags return `D3DERR_INVALIDCALL`.
+After Present, `GetFrontBufferData` methods MUST capture the last successfully submitted image for DISCARD, FLIP and COPY. Later writes stay invisible until submission. The destination MUST be an unlocked A8R8G8B8 system-memory surface matching the submitted extent.
 Windowed presentation accepts source and destination rectangles independently of swap effect. Clipping a stretched presentation MUST retain the original sampling coordinates. Partial updates MUST preserve pixels outside the visible destination from the last successful submission, including after a full-frame Present or a failed update.
+
+### GFX-SWAP-2 Interleaved swap chains
+
+**Rule**: A Present MUST publish everything drawn into its back buffer since its own swap chain last presented, including frames that another swap chain ended. Pixel verification MUST compare each swap chain with its own previous pixels.
+**Verification**: Test
+
+One recorded frame can draw the back buffers of several swap chains, and any Present ends it. Changes to the other back buffers accumulate until those swap chains present.
 
 ### GFX-QUERY-1 Nonblocking queries
 

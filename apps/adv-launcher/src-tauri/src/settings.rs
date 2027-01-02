@@ -16,6 +16,42 @@ fn read_glossary(path: &Path) -> Result<Glossary, String> {
     serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| e.to_string())
 }
 
+/// Player-initiated file handoff. Adapters never receive paths, credentials or dialogue.
+#[cfg(windows)]
+#[tauri::command]
+pub async fn export_vocabulary(
+    app: tauri::AppHandle,
+    text: String,
+    anki: bool,
+) -> Result<bool, String> {
+    let (extension, name) = if anki {
+        ("txt", "anki.txt")
+    } else {
+        ("json", "vocabulary.json")
+    };
+    let picker = app
+        .dialog()
+        .file()
+        .add_filter("Vocabulary", &[extension])
+        .set_file_name(name);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = picker.blocking_save_file() else {
+            return Ok(false);
+        };
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        {
+            return Err("Unexpected file extension".into());
+        }
+        std::fs::write(path, text).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn glossary_file(
     app: tauri::AppHandle,
@@ -101,7 +137,10 @@ pub async fn pick_game_file(app: tauri::AppHandle, kind: String) -> Result<Optio
             "Executable, script or registry",
             &["exe", "bat", "cmd", "reg"],
         ),
-        "component" => picker.add_filter("Runtime installer or DLL", &["exe", "dll", "cab"]),
+        "component" => picker.add_filter(
+            "Runtime installer, archive or DLL",
+            &["exe", "dll", "cab", "xz"],
+        ),
         _ => return Err("unknown file type".into()),
     };
     // A font or SoundFont is copied, so moving or deleting the picked file
@@ -195,7 +234,7 @@ pub async fn pick_game_file(app: tauri::AppHandle, kind: String) -> Result<Optio
         "sound_bank" => (&["sf2", "sf3"], &["sf2", "sf3"]),
         "registry" => (&["reg", "bat", "cmd"], &["reg", "bat", "cmd"]),
         "run" => (&["exe", "bat", "cmd", "reg"], &["exe", "bat", "cmd", "reg"]),
-        "component" => (&["exe", "dll", "cab"], &["exe", "dll", "cab"]),
+        "component" => (&["exe", "dll", "cab", "xz"], &["exe", "dll", "cab", "xz"]),
         _ => return Err("unknown file type".into()),
     };
     let files = app

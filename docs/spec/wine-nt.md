@@ -15,6 +15,24 @@ This spec covers the NT services `adv-nt` provides to Wine's Windows DLLs. [wine
 The NT platform serves the Wine AFD send, receive and available-byte queries. The
 server retains ownership of the sockets, readiness queues and completion state.
 
+## Network configuration
+
+### NT-NSI-1 Network configuration device
+
+**Rule**: `\??\Nsi` MUST answer Wine's enumeration and parameter requests for interfaces, addresses, neighbors and routes. Other tables and requests MUST fail with `STATUS_NOT_SUPPORTED`. A change notification MUST stay pending until it is cancelled.
+**Verification**: Test
+**Basis**: Wine 11 `dlls/nsiproxy.sys`.
+
+Wine serves this device from a driver process, and a machine holds one process.
+The platform registers the device with the server on its first open instead.
+Each process has a device of its own, since the processes of a session share the
+server's namespace and each answers only its own requests.
+
+### NT-NSI-2 Fixed network identity
+
+**Rule**: The device MUST show the loopback interface and one disconnected Ethernet adapter. The adapter's hardware address MUST be locally administered and the same on every host.
+**Verification**: Test
+
 ## NT files
 
 NT services follow Wine 11.0's argument checks, server requests and status codes.
@@ -24,6 +42,10 @@ NT services follow Wine 11.0's argument checks, server requests and status codes
 **Rule**: File flushing, deletion, mailslot creation and queries, and scatter/gather I/O MUST follow Wine 11's checks, statuses, server requests, and side effects.
 **Verification**: Test
 
+For sequential buffered reads on a synchronous read-only handle, the AMD64 file worker can read ahead by up to 128 KiB. The extra bytes do not advance the file position. A later read can consume them only at the expected offset on the same open file with unchanged size, timestamps and file revision. A live writable view of the file suspends read-ahead, because its stores do not change the revision.
+
+A context without a user APC names a completion packet, which only an asynchronous handle posts. `ReadFile` and `WriteFile` pass their `OVERLAPPED` there, so a synchronous handle accepts and ignores it.
+
 ### NT-FILE-2 File waits and cancellation
 
 **Rule**: File locks, directory notifications, and I/O cancellation MUST follow Wine 11. Their waits MUST use the machine's scheduler.
@@ -31,7 +53,7 @@ NT services follow Wine 11.0's argument checks, server requests and status codes
 
 ### NT-FILE-3 Device controls
 
-**Rule**: Disk-family device controls MUST return Wine's results without host disk devices. Other device controls MUST reach the server.
+**Rule**: Disk-family device controls MUST return Wine's results without host disk devices. Other device controls MUST reach the server. Wine's built-in mouse and keyboard interfaces MUST return the same raw input handles that the server puts in `WM_INPUT`.
 **Verification**: Test
 
 ### NT-FILE-4 File stubs
@@ -77,15 +99,16 @@ The token integrity query returns Wine's fixed high mandatory label.
 
 ### NT-PROC-1 Registry hive operations
 
-**Rule**: Registry rename, transacted opens, and hive operations MUST follow Wine's argument checks and server requests. Hive files MUST use the guest's file handles.
+**Rule**: Registry rename, change notifications, transacted opens, and hive operations MUST follow Wine's argument checks and server requests. Hive files MUST use the guest's file handles.
 **Verification**: Test
 
 ### NT-PROC-2 Process and thread operations
 
-**Rule**: Process enumeration, session queries, `ThreadZeroTlsCell`, suspension, thread alerts, continuation, and APC calls MUST follow Wine's behavior within `WINE-SYS-4`. Suspension MUST update machine contexts. An ended thread's stack MUST leave the process's allocations, so that later allocations of its range succeed.
+**Rule**: Process enumeration, session queries, `ThreadAmILastThread`, `ThreadZeroTlsCell`, suspension, thread alerts, continuation, and APC calls MUST follow Wine's behavior within `WINE-SYS-4`. Suspension MUST update machine contexts. An ended thread's stack MUST leave the process's allocations, so that later allocations of its range succeed.
 **Verification**: Test
 
 `ThreadZeroTlsCell` (class 10) on the current thread clears the selected TLS slot in every live thread of the process.
+For the current process, `ProcessVmCounters` MUST report reserved and committed guest bytes in the caller's native `VM_COUNTERS` or `VM_COUNTERS_EX` layout. Wine's `GlobalMemoryStatusEx` uses these counters to compute available virtual memory.
 When importing extended x86 context registers, reserved x87 control-word bits are ignored. The supported fields restore without changing the current reserved bits.
 
 ### NT-PROC-5 Static TLS replacement
@@ -120,7 +143,12 @@ A caller-supplied vector can have a zero capacity field. The copied slots remain
 An unconstrained private allocation MUST be able to use free user addresses outside the dynamic arena.
 An allocation without a base MUST be placed first-fit bottom-up from the lowest user granule (0x10000), as on Windows; the main image's preferred range MUST be held from process creation until the image is mapped there, so early allocations fill around it. Thread stacks are placed bottom-up as well; the host's own reservations fill the dynamic range top-down, as Windows places system memory, so they never take the low addresses the guest expects.
 Control-flow-guard protection bits MUST follow Windows. Allocation accepts `PAGE_TARGETS_INVALID` with an executable protection; with any other protection the status is `STATUS_INVALID_PARAMETER`. A protection change accepts `PAGE_TARGETS_NO_UPDATE` and `0x20000000` with an executable protection; with any other protection the status is `STATUS_INVALID_PARAMETER_4`. Accepted bits MUST NOT be stored in the page protection.
+`PAGE_EXECUTE` pages MUST be readable, as x86 page tables cannot deny reads. Queries MUST report `PAGE_EXECUTE`, and writes MUST fault.
 **Verification**: Test
+
+`NtSetLdtEntries` MUST publish Wine's i386 selector bases and packed limits and flags through `PEB.SpareUlongs[0]`. A selector above 0xffff MUST reject both updates with `STATUS_INVALID_LDT_DESCRIPTOR`. A zero selector leaves the table unchanged.
+
+When Wine requests its DOS area at address 1 with a rounded extent of 0x110000, the allocation MUST relocate around existing low mappings.
 
 ### NT-SYS-3 Guest system state
 
@@ -134,7 +162,7 @@ Control-flow-guard protection bits MUST follow Windows. Allocation accepts `PAGE
 
 ### NT-SYS-5 System stubs
 
-**Rule**: Fixed system stubs MUST retain Wine 11.0 statuses and output writes. Syscall-table stubs MUST raise Wine's noncontinuable stub exception. Unsupported LDT updates MUST return `STATUS_NOT_IMPLEMENTED`.
+**Rule**: Fixed system stubs MUST retain Wine 11.0 statuses and output writes. Syscall-table stubs MUST raise Wine's noncontinuable stub exception.
 **Verification**: Review — the implementations are compared with Wine's Unix sources and syscall stub table.
 
 ### NT-SYS-6 Exception stack exhaustion

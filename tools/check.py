@@ -34,6 +34,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -188,6 +189,26 @@ def fix() -> bool:
     return ok
 
 
+def check_modules(everything: bool) -> bool:
+    checker = "tools/layering/check_modules.py"
+    name = "a64 module dependencies"
+    if everything:
+        return run(name, [sys.executable, checker])
+    args = ["--base", "HEAD"]
+    if not any(path.startswith("crates/adv-cpu-a64/src/") or path == checker
+               for path in staged_names()):
+        return run(name, [sys.executable, checker, *args])
+    # A partially staged rule change must be judged with the same index as
+    # its source files. The checker locates the repository two directories up.
+    args.append("--staged")
+    if not git("diff", "--name-only", "--", checker):
+        return run(name, [sys.executable, checker, *args])
+    with tempfile.TemporaryDirectory(dir=ROOT / "tools") as folder:
+        staged = Path(folder) / "check_modules.py"
+        staged.write_bytes(git("show", f":{checker}"))
+        return run(name, [sys.executable, str(staged), *args])
+
+
 def check(everything: bool, ci: bool = False, changes: list[str] | None = None) -> bool:
     ok = True
     if not everything:
@@ -206,9 +227,11 @@ def check(everything: bool, ci: bool = False, changes: list[str] | None = None) 
         ok &= run("whitespace and conflict markers", ["git", "diff", "--cached", "--check"])
     ok &= run("privacy", [sys.executable, "tools/privacy/scan.py"])
     ok &= run("layering", [sys.executable, "tools/layering/check_layers.py"])
-    ok &= run("a64 module dependencies", [sys.executable, "tools/layering/check_modules.py"])
+    ok &= check_modules(everything)
     ok &= run("vfs namespace", [sys.executable, "tools/vfs/check_namespace.py"])
+    ok &= run("android tls roots", [sys.executable, "tools/android/check_tls.py"])
     ok &= run("specs", [sys.executable, "tools/spec/check_spec.py"])
+    ok &= run("ui control tokens", [sys.executable, "tools/ui/check_control_tokens.py"])
     ok &= run("wine protocol", [sys.executable, "tools/wine/protocol.py", "--check"])
     ok &= run("wine syscalls", [sys.executable, "tools/wine/syscalls.py", "--check"])
     ok &= run("wine probes", [sys.executable, "tools/wine/probes.py", "--check"])
@@ -309,7 +332,7 @@ def affected(target: str, extra: list[str], dry_run: bool) -> bool:
     if wine:
         print("Wine tests require ADV_WINE_DIST or the cached Wine installation")
     if gpu:
-        print("GPU tests require a backend (ADV_GPU_REQUIRE_BACKEND=1)")
+        print("GPU tests require a backend")
     if dry_run:
         for command in commands:
             print(shlex.join(command))
@@ -322,8 +345,6 @@ def affected(target: str, extra: list[str], dry_run: bool) -> bool:
         if not dist.is_dir():
             raise ValueError("Set ADV_WINE_DIST to the pinned Wine installation to run the Wine tests.")
         env["ADV_WINE_DIST"] = str(dist)
-    if gpu:
-        env["ADV_GPU_REQUIRE_BACKEND"] = "1"
     for key, value in (("CARGO_PROFILE_DEV_DEBUG", "0"), ("CARGO_PROFILE_TEST_DEBUG", "0"),
                        ("CARGO_PROFILE_TEST_OPT_LEVEL", "1"), ("CARGO_INCREMENTAL", "0")):
         env.setdefault(key, value)

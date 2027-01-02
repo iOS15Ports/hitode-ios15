@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { displayWinPath } from "../lib/display-path";
   import FontOptions from "./FontOptions.svelte";
   import GameFontFiles from "./GameFontFiles.svelte";
   import GameFontMap from "./GameFontMap.svelte";
@@ -7,9 +8,13 @@
   import GameSheetHeader from "./GameSheetHeader.svelte";
   import { t } from "../lib/i18n.svelte";
   import { untrack } from "svelte";
+  import ArchTag, { exeOption } from "./ArchTag.svelte";
   import Icon from "./Icon.svelte";
-  import { libraryOnly, preview } from "../lib/bridge";
+  import { preview } from "../lib/bridge";
   import { device } from "../lib/device.svelte";
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
+  import { pictureSummary } from "../lib/upscaling.svelte";
+  import DisplaySelect from "./DisplaySelect.svelte";
   import UpscalingSelect from "./UpscalingSelect.svelte";
   import SettingsSeg from "./SettingsSeg.svelte";
   import {
@@ -21,10 +26,11 @@
     formatAspect,
     formatZoom,
   } from "../lib/custom-frame";
-  import { revealFolder, type OverrideKey } from "../lib/fake-settings";
-  import { appearance } from "../lib/prefs.svelte";
+  import { type OverrideKey } from "../lib/fake-settings";
+  import { appearance, displayEffects } from "../lib/prefs.svelte";
   import GamePlaces from "./GamePlaces.svelte";
-  import { canReveal, reveal, revealC, revealLabel } from "../lib/reveal";
+  import { permissionBlocked } from "../lib/android-access.svelte";
+  import { canRevealGame, revealC, revealGame, revealLabel } from "../lib/reveal";
   import { nav } from "../lib/nav.svelte";
   import { GameForm } from "../lib/settings-form.svelte";
   import type { Codepage } from "../lib/host";
@@ -74,36 +80,54 @@
             <span class="t">{t("主程序")}</span>
             <label class="selw exe">
               <span class="sel-label">{form.exe}</span>
+              <ArchTag arch={form.archOf(form.exe)} />
               <Icon name="chevron-down" size={12} stroke={1.6} />
               <select aria-label={t("主程序")} onchange={(e) => form.setExe(e.currentTarget.value)}>
                 {#each form.exes as exe (exe)}
-                  <option value={exe} selected={exe === form.exe}>{exe}</option>
+                  <option value={exe} selected={exe === form.exe}>{exeOption(exe, form.archOf(exe))}</option>
                 {/each}
               </select>
             </label>
           </div>
           {#if !game.setup}<GameLaunchOptions {form} />{/if}
-          <div class="row" style="min-height: 64px">
-            <span class="t" style="display: flex; flex-direction: column; gap: 3px">
-              <span>{t("编码")}</span>
-              <span class="enc ellipsis" lang={game.codepage === 950 ? "zh-TW" : game.codepage === 936 ? "zh-CN" : "ja"}>{form.encPreview}</span>
-            </span>
-            <SettingsSeg
-              variant="sheet"
-              label={t("编码")}
-              value={String(game.codepage)}
-              onpick={(v) => form.setCodepage(Number(v) as Codepage)}
-              options={[
-                { value: "932", label: t("日文") },
-                { value: "936", label: t("简体中文") },
-                { value: "950", label: t("繁体中文") },
-              ]}
-            />
-          </div>
-          {#if !libraryOnly}
+          {#if form.toolState.canSetEncoding}
+            <div class="row">
+              <span class="t" style="display: flex; flex-direction: column; gap: 3px">
+                <span>{t("编码")}</span>
+                <span class="enc ellipsis" lang={game.codepage === 950 ? "zh-TW" : game.codepage === 936 ? "zh-CN" : "ja"}>{form.encPreview}</span>
+              </span>
+              <SettingsSeg
+                variant="sheet"
+                label={t("编码")}
+                value={String(game.codepage)}
+                onpick={(v) => form.setCodepage(Number(v) as Codepage)}
+                options={[
+                  { value: "932", label: t("日文") },
+                  { value: "936", label: t("简体中文") },
+                  { value: "950", label: t("繁体中文") },
+                ]}
+              />
+            </div>
+          {:else if form.toolState.settings}
+            <div class="row">
+              <span class="t">{t("编码")}</span>
+              <button class="quiet" disabled={form.toolState.busy} onclick={() => form.toolState.chooseLocale()}>
+                {t("配置 Locale Emulator…")}
+              </button>
+            </div>
+          {/if}
+          {#if device.windowsNative && !game.setup}
+            <div class="row">
+              <span class="t">{t("跨设备游玩")}</span>
+              <button class="quiet" onclick={() => nav.go({ name: "save-sync" }, { shareGame: game.id })}>
+                {t("发送到已配对设备")}
+              </button>
+            </div>
+          {/if}
+          {#if device.saveSets}
             <div class="row">
               <span class="t">{t("存档")}</span>
-              <button class="quiet" style="margin-right: var(--outdent, -10px)" onclick={() => nav.go({ name: "game-saves", gameId: game.id })}>
+              <button class="quiet" style="margin-right: var(--outdent)" onclick={() => nav.go({ name: "game-saves", gameId: game.id })}>
                 {t("管理存档")}
               </button>
             </div>
@@ -121,23 +145,27 @@
               </div>
             {/each}
             <div class="row sm">
-              <button class="quiet" style="margin-left: var(--outdent, -10px)" onclick={() => form.addDisc()} disabled={form.discsFull}>
+              <button class="quiet" style="margin-left: var(--outdent)" onclick={() => form.addDisc()} disabled={form.discsFull}>
                 {t("添加光盘镜像…")}
               </button>
             </div>
+          {/if}
+          {#if device.canLaunch || preview}
             <div class="row">
               <span class="t">{t("运行其他文件")}</span>
               {#if form.otherRunHint}
                 <span class="val ellipsis" style="font-size: 12px">{form.otherRunHint}</span>
               {/if}
-              <button class="quiet" style="margin-right: var(--outdent, -10px)" onclick={() => nav.go({ name: "game-run", gameId: game.id })}>
+              <button class="quiet" style="margin-right: var(--outdent)" onclick={() => nav.go({ name: "game-run", gameId: game.id })}>
                 {t("打开…")}
               </button>
             </div>
+          {/if}
+          {#if device.gameView || preview}
             <div class="row">
               <span class="t">{t("高级设置")}</span>
               {#if form.advancedCount}<span class="val" style="font-size: 12px">{t("已单独设置 {0} 项", form.advancedCount)}</span>{/if}
-              <button class="quiet" style="margin-right: -10px" onclick={() => nav.go({ name: "game-advanced", gameId: game.id })}>
+              <button class="quiet" style="margin-right: var(--outdent)" onclick={() => nav.go({ name: "game-advanced", gameId: game.id })}>
                 {t("打开…")}
               </button>
             </div>
@@ -147,6 +175,7 @@
 
         {#if !game.setup}<GameSubtitles {form} />{/if}
 
+        {#if device.embedded}
         <section class="sec" aria-labelledby="gs-view">
           <h2 id="gs-view">{t("画面")}</h2>
           {#if device.gameView || preview}
@@ -214,16 +243,28 @@
               </div>
             {/if}
           {/if}
-          <div class="row" class:ov={form.overridden("filter")}>
-            {@render head("filter", t("超分辨率"))}
-            <UpscalingSelect value={form.overridden("filter") ? form.value("filter") : "inherit"}
-              inherit={form.global.filter}
-              onpick={(v) => v === "inherit" ? form.reset("filter") : form.pick("filter", v)} />
-          </div>
+          <SettingsDisclosure collapsible={device.gameView || preview} label={t("画面效果")} value={pictureSummary(form.value("filter"), setup.overrides)}>
+            <div class="row" class:ov={form.overridden("filter")}>
+              {@render head("filter", t("超分辨率"))}
+              <UpscalingSelect value={form.overridden("filter") ? form.value("filter") : "inherit"}
+                inherit={form.global.filter}
+                onpick={(v) => v === "inherit" ? form.reset("filter") : form.pick("filter", v)} />
+            </div>
+            {#if device.gameView || preview}
+              {#each displayEffects as { key, label, options } (key)}
+                <div class="row" class:ov={form.overridden(key)}>
+                  {@render head(key, t(label))}
+                  <DisplaySelect label={t(label)} {options} value={setup.overrides[key] ?? "inherit"}
+                    inherit={form.global[key]} onpick={(v) => v === "inherit" ? form.reset(key) : form.pick(key, v)} />
+                </div>
+              {/each}
+            {/if}
+          </SettingsDisclosure>
         </section>
+        {/if}
       </div>
 
-      {#if device.gameView || libraryOnly || preview}
+      {#if device.gameView || preview}
         <div class="section-stack">
           <section class="sec" aria-labelledby="gs-font">
             <h2 id="gs-font">{t("字体")}</h2>
@@ -304,30 +345,23 @@
       {/if}
 
       {#if !appearance.cardPanels}
-        <nav aria-label={t("更多")} style="display: flex; gap: 4px; margin: -8px 0 0 -10px">
+        <nav aria-label={t("更多")} style="display: flex; gap: 4px; margin: -8px 0 0 var(--outdent)">
           {#if device.gameView || device.simulated}
             <button class="quiet" onclick={revealC}>
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.8" width="12" height="3.4" rx="1"></rect><path d="M3 6.2v6.3A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6.2M6.5 9h3"></path></svg>
               <span>{t("打开 C 盘")}</span>
             </button>
           {/if}
-          {#if canReveal()}
-            <button class="quiet" title={game.path} disabled={game.offline !== null} onclick={() => reveal(game.path)}>
-              <Icon name="folder" size={15} />
-              <span>{t(revealLabel())}</span>
-            </button>
-          {:else}
-            <button class="quiet" onclick={() => revealFolder(game.path)}>
-              <Icon name="folder" size={15} />
-              <span>{t("打开所在文件夹")}</span>
-            </button>
-          {/if}
+          <button class="quiet" title={displayWinPath(game.path)} disabled={game.offline !== null || permissionBlocked(game)} onclick={() => revealGame(game)}>
+            <Icon name="folder" size={15} />
+            <span>{t(canRevealGame() ? revealLabel() : "打开所在文件夹")}</span>
+          </button>
         </nav>
       {/if}
     </div>
 
     <div class="foot">
-      {#if device.gameView || libraryOnly || preview}
+      {#if device.gameView || preview}
         <button class="quiet" disabled={!form.anyOverridden} onclick={() => form.resetAll()}>{t("全部恢复默认")}</button>
       {/if}
       <div style="flex: 1"></div>
@@ -378,7 +412,7 @@
     font-size: 12.5px;
     line-height: 1.45;
   }
-  .foot .quiet { margin-left: -10px; }
+  .foot .quiet { margin-left: var(--outdent); }
   .foot {
     position: sticky;
     bottom: 0;
@@ -411,12 +445,12 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    min-height: 52px;
+    min-height: var(--row-height);
     border-bottom: 1px solid var(--line);
-    font-size: 14px;
+    font-size: var(--row-size);
   }
   .row.sm {
-    min-height: 44px;
+    min-height: var(--row-height-sm);
   }
   .t {
     position: relative;
@@ -554,12 +588,13 @@
   /* The board's quiet button: a pill with an icon gap and a dimmed disabled state. */
   .quiet {
     box-sizing: border-box;
-    height: 30px;
-    padding: 0 10px;
+    min-height: var(--action-height);
+    padding: 0 var(--action-padding);
     display: flex;
     align-items: center;
     gap: 8px;
-    border-radius: 15px;
+    border-radius: var(--radius-pill);
+    font-size: var(--action-size);
     white-space: nowrap;
   }
   .quiet:focus-visible {

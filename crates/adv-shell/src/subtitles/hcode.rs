@@ -1,10 +1,12 @@
 //! LunaHook PC H-codes. Resolve the site once and lower its inputs to an
 //! ordinary guest probe. The decoder never follows a pointer after the hit.
-use super::Source;
+mod win64;
+
+use super::{Probe, Source};
 use adv_machine::probes::{Address, End, Length, Reg, Span, Timing};
 use adv_machine::text_records::ProbeHit;
 use adv_os::nls::{self, Codec};
-use adv_runtime::wine::session::{GuestExt, Session, TextProbe};
+use adv_runtime::wine::session::{GuestExt, TextMachine, TextProbe};
 
 #[derive(Clone, Copy)]
 enum Slot {
@@ -16,8 +18,8 @@ enum Slot {
 pub(super) const PAYLOAD: u16 = 48_416;
 
 pub(super) enum Content {
-    Text(String, bool),
-    Character([u8; 4], usize, Encoding),
+    Text(Vec<u16>, bool),
+    Byte(u8, Codec),
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +56,7 @@ impl Slot {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Encoding {
+enum Encoding {
     Ansi(Codec),
     Utf8,
     Utf16,
@@ -73,14 +75,35 @@ impl Encoding {
     }
 
     fn content(self, bytes: &[u8], full: bool) -> Content {
-        let text = self.decode(bytes);
-        // A non-full string hook can send one character per call.
-        if !full && bytes.len() <= 4 && text.chars().count() == 1 {
-            let mut word = [0; 4];
-            word[..bytes.len()].copy_from_slice(bytes);
-            return Content::Character(word, bytes.len(), self);
-        }
-        Content::Text(text, full)
+        let units = match self {
+            Self::Ansi(codec) => {
+                if let [byte] = bytes {
+                    return Content::Byte(*byte, codec);
+                }
+                codec.to_utf16(nls::CP_ACP, bytes)
+            }
+            Self::Utf8 => String::from_utf8_lossy(bytes).encode_utf16().collect(),
+            Self::Utf16 => bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
+                .collect(),
+            Self::Utf32 => bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|b| {
+                    let ch = char::from_u32(u32::from_le_bytes(*b))
+                        .unwrap_or(char::REPLACEMENT_CHARACTER);
+                    let mut pair = [0; 2];
+                    let len = ch.encode_utf16(&mut pair).len();
+                    pair.into_iter().take(len)
+                })
+                .collect(),
+        };
+        Content::Text(units, full)
     }
 
     fn unit(self) -> u8 {
@@ -88,31 +111,6 @@ impl Encoding {
             Self::Ansi(_) | Self::Utf8 => 1,
             Self::Utf16 => 2,
             Self::Utf32 => 4,
-        }
-    }
-
-    pub(super) fn decode(self, bytes: &[u8]) -> String {
-        match self {
-            Self::Ansi(codec) => codec.decode(bytes),
-            Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
-            Self::Utf16 => char::decode_utf16(
-                bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(u16::from_le_bytes),
-            )
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect(),
-            Self::Utf32 => bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&b| {
-                    char::from_u32(u32::from_le_bytes(b)).unwrap_or(char::REPLACEMENT_CHARACTER)
-                })
-                .collect(),
         }
     }
 }
@@ -127,7 +125,7 @@ struct Recipe {
 }
 
 pub(super) struct Hook {
-    pub probe: Option<TextProbe>,
+    pub probe: Option<Probe>,
     pub name: String,
     pub revision: u32,
     acp: u32,
@@ -165,6 +163,13 @@ struct Parameters {
 
 impl Parameters {
     fn parse(input: &str) -> Result<Self, String> {
+        Self::with_slots(input, Slot::parse)
+    }
+
+    fn with_slots(
+        input: &str,
+        slot: impl Fn(&str) -> Result<Slot, String>,
+    ) -> Result<Self, String> {
         let mut args = input.chars();
         let kind = args.next().ok_or("hookFormat")?.to_ascii_uppercase();
         let args = args.as_str();
@@ -190,7 +195,7 @@ impl Parameters {
             None => (0, args),
         };
         let (data, split) = match args.split_once(':') {
-            Some((data, split)) => (data, Some(Slot::parse(split)?)),
+            Some((data, split)) => (data, Some(slot(split)?)),
             None => (args, None),
         };
         let (base, indirect) = match data.split_once('*') {
@@ -202,7 +207,7 @@ impl Parameters {
             string,
             full,
             big_endian: kind == 'A',
-            slot: Slot::parse(base)?,
+            slot: slot(base)?,
             indirect,
             padding,
             context,
@@ -300,7 +305,7 @@ impl Recipe {
             Some(Slot::Register(r)) => hit.regs[r as usize],
             None => 0,
         };
-        let source = Source::Hook(hit.probe, ctx, split);
+        let source = Source::Hook(hit.probe, ctx.into(), split.into());
         let Some(character) = self.character else {
             let data = hit.spans[0].as_ref()?;
             if !matches!(data.end, End::Terminated | End::Complete) || data.bytes.is_empty() {
@@ -312,17 +317,22 @@ impl Recipe {
             Some(r) => hit.regs[r as usize],
             None => u32::from_le_bytes(hit.spans[0].as_ref()?.bytes.as_slice().try_into().ok()?),
         };
-        let mut bytes = value.wrapping_add(character.padding).to_le_bytes();
-        let len = match self.encoding {
+        let bytes = self
+            .encoding
+            .character(value.wrapping_add(character.padding), character.big_endian)?;
+        Some((source, self.encoding.content(&bytes, false)))
+    }
+}
+
+impl Encoding {
+    fn character(self, value: u32, big_endian: bool) -> Option<Vec<u8>> {
+        let mut bytes = value.to_le_bytes();
+        let len = match self {
             Encoding::Ansi(codec) => {
-                if character.big_endian && bytes[1] != 0 {
+                if big_endian && bytes[1] != 0 {
                     bytes.swap(0, 1);
                 }
-                1 + usize::from(
-                    nls::lead_byte_ranges(codec.acp)
-                        .iter()
-                        .any(|&(lo, hi)| (lo..=hi).contains(&bytes[0])),
-                )
+                1 + usize::from(codec.is_lead_byte(nls::CP_ACP, bytes[0]))
             }
             Encoding::Utf8 => match bytes[0] {
                 0..=0x7f => 1,
@@ -337,18 +347,21 @@ impl Recipe {
         bytes[..len]
             .iter()
             .any(|&byte| byte != 0)
-            .then_some((source, Content::Character(bytes, len, self.encoding)))
+            .then(|| bytes[..len].to_vec())
     }
 }
 
+fn split_code(code: &str) -> Result<(&str, &str), String> {
+    let code = code.trim();
+    let code = code.strip_prefix('/').unwrap_or(code);
+    code.strip_prefix(['H', 'h'])
+        .and_then(|code| code.split_once('@'))
+        .ok_or_else(|| "hookFormat".into())
+}
+
 impl Hook {
-    pub fn parse(session: &Session, code: &str, acp: u32) -> Result<Self, String> {
-        let code = code.trim();
-        let code = code.strip_prefix('/').unwrap_or(code);
-        let (input, site) = code
-            .strip_prefix(['H', 'h'])
-            .and_then(|code| code.split_once('@'))
-            .ok_or("hookFormat")?;
+    pub fn parse(session: &TextMachine<'_>, code: &str, acp: u32) -> Result<Self, String> {
+        let (input, site) = split_code(code)?;
         let recipe = Parameters::parse(input)?.lower(acp);
         let mut site = site.splitn(3, ':');
         let offset = hex(site.next().unwrap())?;
@@ -364,7 +377,7 @@ impl Hook {
             spans: recipe.spans,
         };
         Ok(Self {
-            probe: Some(probe),
+            probe: Some(Probe::I386(probe)),
             revision: 0,
             acp,
             recipe: Some(recipe),
@@ -374,7 +387,7 @@ impl Hook {
 
     /// HitodeAttach uses the actual x86 HookParam offsets, which include
     /// the saved flags word between EAX and the return address.
-    pub fn registered(session: &Session, entry: [u32; 11], acp: u32) -> Option<Self> {
+    pub fn registered(session: &TextMachine<'_>, entry: [u32; 11], acp: u32) -> Option<Self> {
         let [
             id,
             pc,
@@ -454,7 +467,7 @@ impl Hook {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Hook".into());
         Some(Self {
-            probe,
+            probe: probe.map(Probe::I386),
             recipe,
             name,
             acp,
@@ -468,7 +481,7 @@ impl Hook {
             (*header.as_chunks::<4>().0.first_chunk::<4>()?).map(u32::from_le_bytes);
         let encoding = Encoding::guest(flags, cp, self.acp)?;
         Some((
-            Source::Hook(id, context, split),
+            Source::Hook(id, context.into(), split.into()),
             encoding.content(data, flags & 16 != 0),
         ))
     }
@@ -550,7 +563,7 @@ mod tests {
             end: End::Terminated,
         });
         assert!(
-            matches!(utf8.extract(&hit), Some((Source::Hook(1,0,17), Content::Text(text, false))) if text == "仮名")
+            matches!(utf8.extract(&hit), Some((Source::Hook(1,0,17), Content::Text(text, false))) if text.iter().copied().eq("仮名".encode_utf16()))
         );
 
         let sjis = Parameters::parse("S932#-4").unwrap().lower(936);
@@ -562,7 +575,7 @@ mod tests {
             end: End::Complete,
         });
         assert!(
-            matches!(sjis.extract(&hit), Some((Source::Hook(1,11,0), Content::Text(text, false))) if text == "あい")
+            matches!(sjis.extract(&hit), Some((Source::Hook(1,11,0), Content::Text(text, false))) if text.iter().copied().eq("あい".encode_utf16()))
         );
         let recipe = Parameters::parse("S-4:1E8").unwrap().lower(932);
         assert_eq!(
@@ -596,10 +609,7 @@ mod tests {
             let recipe = Parameters::parse(kind).unwrap().lower(932);
             assert!(matches!(
                 recipe.extract(&hit),
-                Some((
-                    Source::Hook(1, 0, 0),
-                    Content::Character([0x82, 0xa0, _, _], 2, _)
-                ))
+                Some((Source::Hook(1, 0, 0), Content::Text(text, false))) if text == [0x3042]
             ));
         }
         assert_eq!(

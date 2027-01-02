@@ -17,13 +17,13 @@ struct Key {
     state: u128,
     attachments: (Option<Id>, Option<Id>, key::TargetKey),
     texture: Option<(Id, ImageId, u8, u32)>,
-    samples: SmallVec<[Content; 4]>,
+    samples: crate::record::damage::Inputs<Content>,
 }
 
 pub(super) struct Input {
     key: Key,
     target: Target,
-    address: u32,
+    address: u64,
     available: u32,
     vertices: u32,
 }
@@ -272,8 +272,7 @@ fn base_retained_bytes(p: &key::Prepared, program: &adv_device::gpu::Programmabl
         .map_or(0, |indices| std::mem::size_of_val(indices.as_slice()));
     let attributes = std::mem::size_of_val(program.streams[0].attributes.as_slice());
     let textures = std::mem::size_of_val(program.textures.as_slice());
-    let hazards =
-        std::mem::size_of_val(p.reads.as_slice()) + std::mem::size_of_val(p.writes.as_slice());
+    let hazards = std::mem::size_of_val(&*p.reads) + std::mem::size_of_val(p.writes.as_slice());
     std::mem::size_of::<Key>()
         + std::mem::size_of::<Cached>()
         + constants
@@ -292,14 +291,14 @@ pub(super) fn eligible(hot: &HotDevice) -> bool {
 }
 
 pub(super) fn input(
-    env: &mut Env<'_>,
+    env: &mut ServiceEnv<'_>,
     pointer: u32,
     owner: Id,
     request: (i32, u32, reuse::Mode),
-    up: Option<u32>,
+    up: Option<u64>,
 ) -> Option<Input> {
     let (kind, count, mode) = request;
-    let Some(Payload::Device(d)) = com(env).get_identity(&env.sys.objects, owner) else {
+    let Some(Payload::Device(d)) = com(env).get_identity(&env.services.objects, owner) else {
         return None;
     };
     #[cfg(test)]
@@ -324,7 +323,7 @@ pub(super) fn input(
         reuse::Mode::Bound(start) => {
             let stream = hot.buffers.streams[0];
             let Payload::Buffer(buffer) =
-                com(env).get_identity(&env.sys.objects, stream.buffer?)?
+                com(env).get_identity(&env.services.objects, stream.buffer?)?
             else {
                 return None;
             };
@@ -336,7 +335,7 @@ pub(super) fn input(
                 .checked_add(stream.offset)?;
             (
                 stream.stride,
-                buffer.storage.checked_add(offset)?,
+                buffer.storage.checked_add(u64::from(offset))?,
                 buffer.len.checked_sub(offset)?,
             )
         }
@@ -346,7 +345,7 @@ pub(super) fn input(
         return None;
     }
     let texture = if let Some(id) = hot.texture.filter(|_| hot.stages().samples(0)) {
-        let Payload::Resource(resource) = com(env).get_identity(&env.sys.objects, id)? else {
+        let Payload::Resource(resource) = com(env).get_identity(&env.services.objects, id)? else {
             return None;
         };
         if resources::sampling_blocked(env, resource) {
@@ -359,7 +358,7 @@ pub(super) fn input(
     };
     let mut target = targets::draw_target_of(env, d).ok()?;
     let needs_depth = hot.fixed.render[&7] != 0 || hot.fixed.render[&52] != 0;
-    let attachments_head = (d.render_target.or(d.back_buffer), d.depth_stencil);
+    let attachments_head = (d.render_target.or(d.chain.back_buffer), d.depth_stencil);
     let binding_ok = key::binding_matches(d);
     let (state, hashed) = {
         drop(hot);
@@ -368,7 +367,7 @@ pub(super) fn input(
     let cached_samples = binding_ok
         .then(|| d.frame.binding_cache.as_ref().map(|b| &b.samples))
         .flatten()
-        .map(|s| (s.len() <= 4).then(|| SmallVec::from_slice(s)));
+        .cloned();
     if needs_depth {
         target = depth::attach(env, pointer, target).ok()?;
     }
@@ -381,15 +380,10 @@ pub(super) fn input(
         env.ext.get_mut::<State>().frames.draw_key_hashes += 1;
     }
     let samples = match cached_samples {
-        Some(Some(samples)) => samples,
-        Some(None) => return None,
+        Some(samples) => samples,
         None => {
             key::bind(env, owner).ok()?;
-            let samples = &frame(env, owner).binding_cache.as_ref()?.samples;
-            if samples.len() > 4 {
-                return None;
-            }
-            SmallVec::from_slice(samples)
+            frame(env, owner).binding_cache.as_ref()?.samples.clone()
         }
     };
     Some(Input {
@@ -408,13 +402,13 @@ pub(super) fn input(
 }
 
 pub(super) fn remember(
-    env: &mut Env<'_>,
+    env: &mut ServiceEnv<'_>,
     owner: Id,
     pointer: u32,
     input: Input,
     p: &key::Prepared,
 ) {
-    if p.skipped_placement || p.reads.len() > 4 {
+    if p.skipped_placement {
         return;
     }
     let Operation::Draw(draw) = &p.operation else {
@@ -514,24 +508,25 @@ pub(super) fn remember(
 }
 
 pub(super) fn capture(
-    env: &mut Env<'_>,
+    env: &mut ServiceEnv<'_>,
     owner: Id,
     input: &Input,
 ) -> Option<(key::Prepared, Range<usize>)> {
     let com = com(env);
-    let Some(Payload::Device(d)) = com.get_identity_mut(&mut env.sys.objects, owner) else {
+    let Some(Payload::Device(d)) = com.get_identity_mut(&mut env.services.objects, owner) else {
         return None;
     };
     let f = &mut d.frame;
+    let mem = env.vm.mem();
     if let Some(cached) = f.fast.get_current(&input.key) {
-        return capture_cached(env.cpu, &mut f.vertices, &f.core.damage, input, cached);
+        return capture_cached(mem, &mut f.vertices, &f.core.damage, input, cached);
     }
     let cached = f.fast.promote(&input.key)?;
-    capture_cached(env.cpu, &mut f.vertices, &f.core.damage, input, cached)
+    capture_cached(mem, &mut f.vertices, &f.core.damage, input, cached)
 }
 
 fn capture_cached(
-    cpu: &dyn adv_cpu::backend::Guest,
+    mem: &dyn adv_cpu::GuestMem,
     vertices: &mut Vec<u8>,
     damage: &crate::record::damage::Analysis,
     input: &Input,
@@ -545,11 +540,13 @@ fn capture_cached(
         .as_ref()
         .is_some_and(|i| i.shares_storage(&input.target.image))
         || input.available < cached.bytes
-        || adv_abi::guest::check_range(cpu, input.address, cached.bytes, Prot::READ).is_err()
+        || mem
+            .check_read(input.address, u64::from(cached.bytes))
+            .is_err()
     {
         return None;
     }
-    let raw = cpu.shared_bytes(input.address, cached.bytes as usize)?;
+    let raw = mem.shared_bytes(input.address, cached.bytes as usize)?;
     let program = draw.programmable.as_ref().unwrap();
     let fixed = draw.fixed_vertex.as_ref().unwrap();
     let clip_count = program

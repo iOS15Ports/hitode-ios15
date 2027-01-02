@@ -16,6 +16,7 @@ import sys
 RULES: dict[str, set[str]] = {
     "adv-sync": set(),
     "adv-pe": set(),
+    "adv-saves": set(),
     "adv-codepage": {"adv-pe"},
     # Reports read executable headers through adv-pe; no runtime knowledge.
     "adv-report": {"adv-pe"},
@@ -44,7 +45,7 @@ RULES: dict[str, set[str]] = {
     "adv-drv": {"adv-unix", "adv-device"},
     # The assembly wires the Wine userland over the NT platform, and its
     # sessions connect the server to the NT platform.
-    "adv-runtime": {"adv-codepage", "adv-dx", "adv-drv", "adv-wineserver"},
+    "adv-runtime": {"adv-codepage", "adv-dx", "adv-drv", "adv-saves", "adv-wineserver"},
     "adv-shell": {"adv-runtime", "adv-device", "adv-display", "adv-sync", "adv-report"},
     "adv-run": {"adv-shell"},
     "adv-jit-helper": set(),
@@ -83,6 +84,14 @@ def reach(start: str) -> set[str]:
     return seen
 
 
+def crate_arch(name: str) -> str | None:
+    parts = name.split("-")
+    for arch in ("x86", "amd64"):
+        if arch in parts:
+            return arch
+    return None
+
+
 def violations(crates: set[str], edges: list[tuple[str, str, str]]) -> list[str]:
     """edges: (crate, dependency, kind) between workspace crates; kind is
     'normal', 'build' or 'dev'."""
@@ -91,7 +100,15 @@ def violations(crates: set[str], edges: list[tuple[str, str, str]]) -> list[str]
     used = set()
     for crate, dep, kind in edges:
         source, target = role(crate), role(dep)
-        if kind == "dev" or source not in RULES:
+        if kind == "dev":
+            continue
+        source_arch, target_arch = crate_arch(crate), crate_arch(dep)
+        if source_arch and target_arch and source_arch != target_arch:
+            errors.append(
+                f"{crate} -> {dep} ({kind}): cross-arch dependency ({source_arch} -> {target_arch}) is disallowed"
+            )
+            continue
+        if source not in RULES:
             continue
         if target in TEST_ONLY and source not in TEST_ONLY:
             errors.append(f"{crate} -> {dep}: test-only crate outside dev-dependencies")

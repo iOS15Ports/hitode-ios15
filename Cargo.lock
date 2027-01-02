@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "adv-abi"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-abi-macros",
  "adv-cpu",
@@ -19,12 +19,13 @@ dependencies = [
  "adv-unicorn",
  "bytemuck",
  "iced-x86",
+ "miniz_oxide 0.9.1",
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "adv-abi-macros"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -33,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "adv-codepage"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-pe",
  "encoding_rs",
@@ -41,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "adv-cpu"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-cpu-a64",
  "adv-sync",
@@ -53,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "adv-cpu-a64"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-cpu-core",
  "adv-sync",
@@ -67,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "adv-cpu-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-sync",
  "cc",
@@ -82,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "adv-device"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-device",
  "adv-display",
@@ -124,13 +125,14 @@ dependencies = [
 
 [[package]]
 name = "adv-display"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-gpu",
  "arrayvec",
  "block2",
  "dispatch2",
  "libc",
+ "lzma-rust2",
  "ndk-sys",
  "objc2",
  "objc2-core-foundation",
@@ -145,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "adv-drv"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-abi",
  "adv-cpu",
@@ -156,11 +158,13 @@ dependencies = [
  "adv-sync",
  "adv-unix",
  "adv-wineserver",
+ "iced-x86",
+ "memchr",
 ]
 
 [[package]]
 name = "adv-dx"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-abi",
  "adv-cpu",
@@ -182,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "adv-gpu"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "arrayvec",
  "ash",
@@ -202,8 +206,9 @@ dependencies = [
 
 [[package]]
 name = "adv-jit-helper"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
+ "boringtun",
  "idevice",
  "objc2",
  "objc2-foundation",
@@ -211,16 +216,20 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
 name = "adv-launcher"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-codepage",
  "adv-display",
  "adv-gpu",
+ "adv-nt",
+ "adv-pe",
  "adv-report",
+ "adv-saves",
  "adv-shell",
  "argon2",
  "aws-lc-rs",
@@ -263,15 +272,19 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
  "tauri-plugin-storage",
  "tokio",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+ "winreg",
  "x25519-dalek",
  "zeroize",
 ]
 
 [[package]]
 name = "adv-machine"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-abi",
  "adv-cpu",
@@ -284,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "adv-nt"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-cpu",
  "adv-device",
@@ -293,6 +306,7 @@ dependencies = [
  "adv-wineserver",
  "cc",
  "iced-x86",
+ "icu_normalizer",
  "libc",
  "log",
  "memchr",
@@ -301,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "adv-os"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-abi",
  "adv-codepage",
@@ -317,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "adv-pe"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-samples",
  "memmap2",
@@ -327,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "adv-report"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-pe",
  "libc",
@@ -340,6 +354,7 @@ dependencies = [
 name = "adv-run"
 version = "0.1.0"
 dependencies = [
+ "adv-runtime",
  "adv-shell",
  "jni 0.21.1",
  "log",
@@ -362,28 +377,40 @@ dependencies = [
  "adv-os",
  "adv-pe",
  "adv-samples",
+ "adv-saves",
  "adv-sync",
  "adv-unicorn",
  "adv-unix",
  "adv-wineserver",
+ "aes 0.9.4",
  "encoding_rs",
+ "ghash",
+ "hmac 0.12.1",
  "iced-x86",
  "libc",
  "log",
+ "naga",
  "png 0.17.16",
+ "rsa",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
  "unicorn-engine",
 ]
 
 [[package]]
 name = "adv-samples"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-pe",
 ]
 
 [[package]]
+name = "adv-saves"
+version = "0.3.7"
+
+[[package]]
 name = "adv-shell"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-device",
  "adv-display",
@@ -411,14 +438,14 @@ dependencies = [
 
 [[package]]
 name = "adv-sync"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "adv-unicorn"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-cpu",
  "unicorn-engine",
@@ -426,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "adv-unix"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "adv-abi",
  "adv-cpu",
@@ -441,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "adv-wineserver"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "cc",
  "corosensei",
@@ -971,6 +998,31 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "boringtun"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15dd6a8a89cbe8997f37ca0cf035e6ea4d64cd2ecea4aed83ffb9f99f7126939"
+dependencies = [
+ "aead 0.5.2",
+ "base64 0.22.1",
+ "blake2",
+ "chacha20poly1305",
+ "hex",
+ "hmac 0.12.1",
+ "ip_network",
+ "ip_network_table",
+ "libc",
+ "nix",
+ "parking_lot",
+ "portable-atomic",
+ "rand_core 0.6.4",
+ "ring",
+ "tracing",
+ "untrusted",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -3204,6 +3256,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ip_network"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa2f047c0a98b2f299aa5d6d7088443570faae494e9ae1305e48be000c9e0eb1"
+
+[[package]]
+name = "ip_network_table"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4099b7cfc5c5e2fe8c5edf3f6f7adf7a714c9cc697534f63a5a5da30397cb2c0"
+dependencies = [
+ "ip_network",
+ "ip_network_table-deps-treebitmap",
+]
+
+[[package]]
+name = "ip_network_table-deps-treebitmap"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e537132deb99c0eb4b752f0346b6a836200eaaa3516dd7e5514b63930a09e5d"
+
+[[package]]
 name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3860,6 +3934,18 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
 
 [[package]]
 name = "nom"
@@ -5645,7 +5731,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sign-update"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -6312,8 +6398,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-single-instance"
+version = "2.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "726b6da0dd5bd1344f84f4108a622c07d01923baacb5c803a605189672c5352f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zbus",
+]
+
+[[package]]
 name = "tauri-plugin-storage"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "getrandom 0.3.4",
  "serde",

@@ -1,5 +1,7 @@
+import { device } from "./device.svelte";
+import { acceptsProgram } from "./bridge";
 import { t } from "./i18n.svelte";
-import { call, inTauri, libraryOnly } from "./bridge";
+import { call, inTauri } from "./bridge";
 import { prefs } from "./prefs.svelte";
 import { prepareCover, type CoverDraft } from "./cover-art";
 import {
@@ -18,6 +20,7 @@ import type { Candidate } from "./metadata";
 import { enrichAllowed, explainMetadata, linkWork } from "./metadata-link.svelte";
 import { nav } from "./nav.svelte";
 import { network } from "./network.svelte";
+import { win64Prompt } from "./runtime-install.svelte";
 import { copyExternalFolder, storageSize, takeCopyableUri, takeNetworkFolder, type FolderPickOptions } from "./storage";
 
 // UI state of the three adding flows, shared by the desktop and phone pages.
@@ -70,28 +73,32 @@ export interface ScanRow {
   path: string;
   exe: string;
   /** Programs the user can pick instead of the suggested one. */
-  exes: string[];
+  exes: ExeCandidate[];
   inLib: boolean;
   noExe: boolean;
   /** No program was suggested; the row offers the others, unticked. */
   unsure: boolean;
   /** Only an installer was found. */
   setup: boolean;
+  /** Existing unlinked library entry this row will bind in place. */
+  linkTitle: string | null;
   found: ScanFound;
 }
 
 function scanRow(f: ScanFound): ScanRow {
-  const exe = f.exe ?? f.exes.find((e) => e.arch === "x86") ?? null;
+  const exe = f.exe ?? f.exes.find((e) => acceptsProgram(e.arch, device.windowsNative)) ?? null;
+  const linkTitle = f.linkGameId ? (f.linkGameTitle || f.title) : null;
   return {
     id: f.folder,
     name: f.title,
     path: f.relative || ".",
     exe: exe?.path ?? "",
-    exes: f.exes.filter((e) => e.arch === "x86").map((e) => e.path),
+    exes: f.exes.filter((e) => acceptsProgram(e.arch, device.windowsNative)),
     inLib: f.inLibrary !== null,
     noExe: exe === null && !f.setup,
-    unsure: f.exe === null && exe !== null,
+    unsure: f.exe === null && exe !== null && linkTitle === null,
     setup: f.setup,
+    linkTitle,
     found: f,
   };
 }
@@ -178,7 +185,7 @@ export class ScanPick {
       // A folder can disappear at a shallower depth and return later.
       for (const row of this.rows) {
         this.off[row.id] ??= row.unsure;
-        if (!row.exes.includes(this.exe[row.id] ?? "")) delete this.exe[row.id];
+        if (!row.exes.some((e) => e.path === this.exe[row.id])) delete this.exe[row.id];
       }
       this.phase = "ready";
     } catch (error) {
@@ -198,6 +205,15 @@ export class ScanPick {
   exeOf(g: ScanRow): ExeCandidate | null {
     const picked = this.exe[g.id];
     return g.found.exes.find((e) => e.path === (picked ?? g.exe)) ?? null;
+  }
+
+  activeLink(g: ScanRow): { id: string; title: string } | null {
+    const id = g.found.linkGameId;
+    const targetExe = g.found.linkGameExe;
+    if (!id || !targetExe) return null;
+    const currentExe = this.exeOf(g)?.path;
+    if (!currentExe || currentExe.toLowerCase() !== targetExe.toLowerCase()) return null;
+    return { id, title: g.found.linkGameTitle || g.name };
   }
 
   encOf(g: ScanRow): Enc {
@@ -245,13 +261,21 @@ export class ScanPick {
     this.error = "";
     const queue = this.chosen;
     try {
+      if (!(await win64Prompt.ask(queue.filter((g) => this.exeOf(g)?.arch === "x64").length))) return;
       for (const g of queue) {
         if (this.#picker.signal.aborted) return;
         const exe = this.exeOf(g);
         if (!exe) continue;
         const codepage = CODEPAGES[this.encOf(g)];
+        const link = this.activeLink(g);
         if (inTauri) {
-          const added = await libraryAdd(g.found.folder, exe.path, codepage, g.name);
+          const added = await libraryAdd(
+            g.found.folder,
+            exe.path,
+            codepage,
+            link ? link.title : g.name,
+            link ? link.id : "",
+          );
           if (!added) throw new Error(t("读不到这个文件夹"));
           library.put(added);
         } else {
@@ -275,8 +299,6 @@ export class ScanPick {
 export interface ExeRow {
   name: string;
   size: string;
-  /** 64-bit programs cannot run. */
-  disabled: boolean;
   candidate: ExeCandidate;
 }
 
@@ -308,19 +330,26 @@ export class ImportPick {
     (this.inspection?.exes ?? []).map((e) => ({
       name: e.path,
       size: sizeLabel(e.size),
-      disabled: e.arch === "x64",
       candidate: e,
     })),
   );
   readonly editingId = $derived(this.#created[this.exes[this.exe]?.name ?? ""]);
   /** The library entry of the chosen program, if it was added before. */
   readonly chosenInLibrary = $derived(this.exes[this.exe]?.candidate.inLibrary ?? null);
+  /** The unlinked library entry this selection will bind in place. */
+  readonly linkedGame = $derived.by((): { id: string; title: string } | null => {
+    const info = this.inspection;
+    if (!info || info.inLibrary !== null || !info.linkGameId || !info.linkGameExe) return null;
+    const currentExe = this.exes[this.exe]?.name;
+    if (!currentExe || currentExe.toLowerCase() !== info.linkGameExe.toLowerCase()) return null;
+    return { id: info.linkGameId, title: info.linkGameTitle || info.title };
+  });
   readonly addLabel = $derived(this.adding ? t("正在添加…")
-    : this.addedId && !libraryOnly ? t("开始游戏")
+    : this.addedId && device.canLaunch ? t("开始游戏")
     : this.addedId || this.chosenInLibrary !== null ? t("在游戏库中查看")
     : this.editingId ? t("保存") : t("添加到游戏库"));
   /** No program that can run: the "没找到程序" state. */
-  readonly noExe = $derived(this.phase === "ready" && !this.exes.some((e) => !e.disabled));
+  readonly noExe = $derived(this.phase === "ready" && this.exes.length === 0);
   readonly encs = $derived(encChoices(this.title || (this.inspection?.title ?? "")));
   readonly canAdd = $derived(this.phase === "ready" && !this.noExe && this.exe >= 0 && this.title.trim() !== "" && !this.adding);
   readonly canCopy = $derived(this.copyableUri !== null && this.phase === "ready" && !this.editingId && !this.addedId && !this.adding);
@@ -396,13 +425,14 @@ export class ImportPick {
       const inspection = inTauri ? await libraryInspect(folder) : fakeInspection();
       if (!inspection) throw new Error(t("读不到这个文件夹"));
       const previousExe = this.exes[this.exe]?.name.toLowerCase();
-      const customTitle = this.title.trim() !== "" && this.title !== this.inspection?.title ? this.title : null;
+      const defaultTitle = this.inspection?.linkGameTitle?.trim() || this.inspection?.title;
+      const customTitle = this.title.trim() !== "" && this.title !== defaultTitle ? this.title : null;
       const previousEnc = this.enc;
       const previousWork = this.work;
       const previousCover = this.cover;
       this.#show(inspection, null);
       if (customTitle !== null) this.title = customTitle;
-      const sameExe = previousExe ? inspection.exes.findIndex((e) => e.arch !== "x64" && e.path.toLowerCase() === previousExe) : -1;
+      const sameExe = previousExe ? inspection.exes.findIndex((e) => e.path.toLowerCase() === previousExe) : -1;
       if (sameExe >= 0) this.exe = sameExe;
       this.enc = previousEnc;
       this.work = previousWork;
@@ -418,13 +448,11 @@ export class ImportPick {
     this.inspection = inspection;
     this.#created = {};
     this.copyableUri = copyable;
-    this.title = inspection.title;
+    this.title = inspection.linkGameTitle?.trim() || inspection.title;
     this.work = null;
     this.cover = null;
     this.addedId = null;
-    const usable = inspection.exes.findIndex((e) => e.arch !== "x64");
-    const suggested = inspection.suggested;
-    this.exe = suggested !== null && inspection.exes[suggested]?.arch !== "x64" ? suggested : usable;
+    this.exe = inspection.suggested ?? (inspection.exes.length ? 0 : -1);
     this.enc = encOfCodepage(inspection.exes[this.exe]?.codepage ?? 932);
     this.phase = "ready";
   }
@@ -438,7 +466,7 @@ export class ImportPick {
   /** Choosing a program also takes its detected encoding. */
   pickExe(i: number): void {
     const row = this.exes[i];
-    if (!row || row.disabled) return;
+    if (!row) return;
     this.#edit(() => {
       this.exe = i;
       this.enc = encOfCodepage(row.candidate.codepage);
@@ -462,7 +490,7 @@ export class ImportPick {
 
   /** Start a newly added game where supported, otherwise show its library entry. */
   async add(): Promise<void> {
-    if (this.addedId && !libraryOnly) {
+    if (this.addedId && device.canLaunch) {
       nav.replace({ name: "launch", gameId: this.addedId });
       return;
     }
@@ -478,6 +506,7 @@ export class ImportPick {
     this.adding = true;
     this.linkError = "";
     try {
+      if (!this.editingId && !(await win64Prompt.ask(exe.candidate.arch === "x64" ? 1 : 0))) return;
       const title = this.title.trim();
       const work = this.work;
       const vn = work?.novel ?? null;
@@ -494,7 +523,7 @@ export class ImportPick {
         const codepage = CODEPAGES[this.enc];
         const added = this.editingId
           ? await libraryUpdate(this.editingId, { title, codepage })
-          : await libraryAdd(inspection.folder, exe.name, codepage, title);
+          : await libraryAdd(inspection.folder, exe.name, codepage, title, this.linkedGame?.id ?? "");
         if (added) {
           this.addedId = library.put(added).id;
           this.#created[exe.name] = added.id;
@@ -590,7 +619,7 @@ export class InstallFlow {
    * What the setup installed: in the install folder, or in a folder its
    * uninstall entry names when it was told to install elsewhere.
    */
-  exes = $state<{ value: string; label: string; codepage: Codepage; folder: string; exe: string }[]>([]);
+  exes = $state<{ value: string; label: string; arch: ExeCandidate["arch"]; codepage: Codepage; folder: string; exe: string }[]>([]);
   exe = $state("");
   enc = $state<Enc>("ja");
   readonly encs = $derived(encChoices(this.title));
@@ -639,11 +668,11 @@ export class InstallFlow {
     this.target = game.path;
     this.enc = encOfCodepage(game.codepage);
     try {
-      const found = await libraryScan(game.path, 3);
+      const found = inTauri ? await libraryScan(game.path, 3) : fakeScan(2);
       const exes = found.flatMap((f) =>
         f.exes.map((x) => {
           const path = [f.relative, x.path].filter(Boolean).join("/");
-          return { value: path, label: path, codepage: x.codepage, folder: game.path, exe: path };
+          return { value: path, label: path, arch: x.arch, codepage: x.codepage, folder: game.path, exe: path };
         }),
       );
       for (const program of await libraryInstalled(gameId)) {
@@ -651,7 +680,7 @@ export class InstallFlow {
           for (const x of f.exes) {
             const exe = [f.relative, x.path].filter(Boolean).join("/");
             const value = `${program.folder}/${exe}`;
-            exes.push({ value, label: `${program.name} · ${exe}`, codepage: x.codepage, folder: program.folder, exe });
+            exes.push({ value, label: `${program.name} · ${exe}`, arch: x.arch, codepage: x.codepage, folder: program.folder, exe });
           }
         }
       }

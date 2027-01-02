@@ -224,6 +224,26 @@ fn declaring(font: &[u8], bits: u32) -> Vec<u8> {
 }
 
 #[test]
+// spec: DEV-FONT-5
+fn legacy_family_enumeration_reports_one_declared_charset() {
+    let mut text = Text::with_font_directories(&[]);
+    let western_and_japanese = 1 | 1 << 17;
+    text.add_file_resource(&declaring(SINGLE, western_and_japanese), true)
+        .unwrap();
+    // Legacy callers filter on lfCharSet before offering a family.
+    for (ansi, expected) in [
+        (Encoding::Japanese, Encoding::Japanese),
+        (Encoding::SimplifiedChinese, Encoding::Latin),
+    ] {
+        text.set_ansi_encoding(ansi);
+        let families = installed(text.enumerate(None, FontEnumeration::Families).unwrap());
+        assert_eq!(families.len(), 1);
+        assert_eq!(families[0].font.encoding, expected);
+        assert_eq!(families[0].metrics.encoding, expected);
+    }
+}
+
+#[test]
 // spec: DEV-FONT-3
 fn extended_enumeration_lists_charsets_in_windows_order() {
     let mut text = Text::with_font_directories(&[]);
@@ -3027,6 +3047,17 @@ fn thin_requests_for_missing_windows_families_select_the_regular_substitute() {
     // Families the host has, and families Windows lacks, keep the request.
     assert_eq!(selected("ADV Resource Fixture", 100), 100);
     assert_eq!(selected("Absent Family", 100), 100);
+
+    let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode("ＭＳ ゴシック");
+    let (name, _, _) = encoding_rs::GBK.decode(&bytes);
+    let request = FontRequest {
+        weight: 100,
+        encoding: Encoding::SimplifiedChinese,
+        ..font(&name)
+    };
+    text.set_ansi_encoding(Encoding::SimplifiedChinese);
+    assert_eq!(text.metrics(&request).unwrap().weight, 400);
+    assert_eq!(text.logical_font(&request).unwrap().face, name);
 }
 
 // spec: DEV-FONT-4

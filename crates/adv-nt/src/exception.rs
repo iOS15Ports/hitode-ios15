@@ -3,6 +3,9 @@
 //! resumes in ntdll.dll's `KiUserExceptionDispatcher`, which searches the
 //! vectored and frame handlers.
 
+#[path = "arch/amd64/exception.rs"]
+pub mod amd64;
+
 mod mapping;
 
 use adv_cpu::backend::{ArchitecturalState, GuestExt};
@@ -195,9 +198,6 @@ pub fn deliver(env: &mut Env<'_>, event: Exception, mut checkpoint: Checkpoint) 
         record.information[0] = 0;
     }
     mapping::normalize_context(&record, &mut checkpoint.state);
-    if record.code == 0x8000_0004 && env.cpu.debug_registers()[4] & 0xf != 0 {
-        checkpoint.state.eflags |= 1 << 16;
-    }
     enter_dispatcher(env, checkpoint, &record, &[])
 }
 

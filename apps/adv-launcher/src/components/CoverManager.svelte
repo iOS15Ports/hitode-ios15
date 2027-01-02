@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { expand } from "../lib/transitions";
   import { onMount, untrack } from "svelte";
+  import { device } from "../lib/device.svelte";
   import { prefs } from "../lib/prefs.svelte";
   import { setPref } from "../lib/settings-form.svelte";
   import { library } from "../lib/library.svelte";
@@ -192,7 +194,7 @@
         {t("管理超分缓存")}<Icon name={expanded ? "chevron-up" : "chevron-down"} size={14} />
       </button>
       {#if expanded}
-        <div class="models">
+        <div class="models" transition:expand>
           {#each filters as filter}
             {@const size = usage?.filters[filter] ?? 0}
             {#if size > 0}
@@ -228,8 +230,8 @@
   <div class="quality">
     <strong>{t("封面超分辨率")}</strong>
     <UpscalingSelect
-      value={prefs.coverFilter}
-      inherit={prefs.filter}
+      value={device.windowsNative ? effectiveCoverFilter(prefs.coverFilter, prefs.filter) : prefs.coverFilter}
+      inherit={device.windowsNative ? undefined : prefs.filter}
       coverModels
       disabled={clearing}
       onpick={(value) => setPref("coverFilter", value)}
@@ -376,14 +378,12 @@
   }
   .totals button { grid-area: 1 / 2 / 3; }
   .totals small { grid-column: 1; }
-  .storage button { min-height: 40px; }
   .storage button:disabled { color: var(--fg3); }
   .storage small { overflow-wrap: anywhere; }
   .summary small { flex: 1 1 120px; margin: 0; }
   @container (max-width: 520px) {
     .totals button { grid-row: 1; }
     .totals small { grid-column: 1 / -1; margin-top: 6px; }
-    .storage button { min-height: 44px; }
     .models .summary { padding-top: 6px; border-top: 1px solid var(--line); }
   }
   @container (max-width: 270px) {
@@ -486,7 +486,7 @@
     font-size: 13px;
   }
   .fill { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; }
-  .fill .quiet { margin-left: -12px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .fill .quiet { margin-left: var(--outdent); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .fill small { margin: 0; }
   .filters label {
     gap: 6px;

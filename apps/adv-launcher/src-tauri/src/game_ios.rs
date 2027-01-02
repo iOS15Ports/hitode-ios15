@@ -47,6 +47,7 @@ struct Host {
     save_mode: Option<crate::saves::MergeMode>,
     save_set_id: Option<String>,
     session_gen: u64,
+    playtime: Option<crate::play::PlaytimeSession>,
     playback: Option<Playback>,
     /// Shared lifecycle, audio focus and overlay pause gates.
     lifecycle: adv_shell::mobile::Lifecycle,
@@ -109,10 +110,21 @@ impl Host {
         }
     }
 
+    fn checkpoint_playtime(&self) {
+        if let (Some(app), Some(playtime)) = (&self.app, &self.playtime) {
+            let on_done = begin_background_save_task(app);
+            playtime.checkpoint(app.clone(), on_done);
+        }
+    }
+
     /// The game runs only while active, with audio focus and no overlay pause.
     fn apply_pause(&self) {
         if let Some(session) = &self.session {
-            session.set_paused(self.lifecycle.paused());
+            let paused = self.lifecycle.paused();
+            session.set_paused(paused);
+            if let Some(playtime) = &self.playtime {
+                playtime.set_paused(paused);
+            }
         }
     }
 }
@@ -123,9 +135,16 @@ impl Host {
 /// later is served from a background thread.
 pub fn prepare_jit() {
     fn report(result: Result<(), String>, started: Instant) {
+        let telemetry = adv_shell::CodePoolTelemetry::from_runtime_snapshot();
         match result {
-            Ok(()) => log::info!("JIT code pool ready in {:?}", started.elapsed()),
-            Err(error) => log::warn!("JIT unavailable, guests run Tier 0: {error}"),
+            Ok(()) => log::info!(
+                "JIT code pool ready in {:?}: {telemetry}",
+                started.elapsed()
+            ),
+            Err(error) => {
+                let kind = adv_shell::CodePoolFailure::classify(&error).as_str();
+                log::warn!("JIT unavailable [{kind}] ({telemetry}), guests run Tier 0: {error}");
+            }
         }
     }
     let started = Instant::now();
@@ -391,6 +410,9 @@ fn lifecycle(active: bool) {
             session.set_active(active);
         }
         host.apply_pause();
+        if !active {
+            host.checkpoint_playtime();
+        }
         if active { host.app.clone() } else { None }
     });
     if let Some(app) = resume_app {
@@ -428,6 +450,7 @@ fn audio_interruption(notification: &NSNotification) {
         HOST.with_borrow_mut(|host| {
             host.lifecycle.set_audio_focus(false);
             host.apply_pause();
+            host.checkpoint_playtime();
         });
     } else {
         claim_audio();
@@ -609,9 +632,10 @@ pub async fn start_game(
             container.set_game(Some(&view));
             host.view = Some(view.clone());
             let finished_window = host_window.clone();
-            let started_at = Instant::now();
             let game_id_for_host = id.clone();
             let session_gen = crate::play::next_session_gen();
+            let playtime = crate::play::PlaytimeSession::new(id.clone(), session_gen, script);
+            let finished_playtime = playtime.clone();
             let save_set_for_host = save_set_id.clone();
             let session = Session::new_with_execution(
                 view,
@@ -620,6 +644,7 @@ pub async fn start_game(
                     // Dropped after the borrow: teardown must not run inside it.
                     let ended = HOST.with_borrow_mut(|host| {
                         host.playback.take();
+                        host.playtime.take();
                         host.game_id = None;
                         host.save_mode = None;
                         host.save_set_id = None;
@@ -635,7 +660,7 @@ pub async fn start_game(
                         &finished_window,
                         id,
                         result,
-                        started_at,
+                        finished_playtime,
                         save_mode,
                         save_set_id,
                         revert_to_set_id,
@@ -666,13 +691,14 @@ pub async fn start_game(
                     let _ = shown_window.run_on_main_thread(|| set_game_mode(true));
                 });
             }
-            crate::play::started(console);
+            crate::play::started(console, &playtime);
             host.session = Some(session);
             host.game_id = Some(game_id_for_host);
             host.app = Some(host_window.app_handle().clone());
             host.save_mode = Some(save_mode);
             host.save_set_id = save_set_for_host;
             host.session_gen = session_gen;
+            host.playtime = Some(playtime);
             host.playback = Some(playback);
             host.lifecycle.set_overlay_pause(false);
             host.apply_pause();
@@ -764,7 +790,12 @@ pub async fn pause_game(window: WebviewWindow, paused: bool) -> Result<(), Strin
             }
             host.lifecycle.set_overlay_pause(paused);
         })?;
-        HOST.with_borrow(Host::apply_pause);
+        HOST.with_borrow(|host| {
+            host.apply_pause();
+            if paused {
+                host.checkpoint_playtime();
+            }
+        });
         if paused {
             crate::gamepad::on_pause_or_stop();
         }
@@ -829,6 +860,14 @@ pub async fn game_set_subtitles(
     let sink = subscription.map(|id| crate::play::subtitle_sink(window.clone(), id));
     on_ui(window.app_handle(), move || {
         with_session(|_, session| session.set_subtitles(sink))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn game_set_subtitle_delay(window: WebviewWindow, delay_ms: u16) -> Result<(), String> {
+    on_ui(window.app_handle(), move || {
+        with_session(|_, session| session.set_subtitle_delay(delay_ms))
     })
     .await
 }
@@ -1018,7 +1057,7 @@ pub(crate) fn gamepad_game_state() -> (Option<String>, bool) {
     })
 }
 
-pub(crate) fn wake_overlay_for_gamepad() {
+pub(crate) fn wake_overlay() {
     HOST.with_borrow_mut(|host| {
         if let Some(container) = &host.container {
             if let Some(app) = &host.app {

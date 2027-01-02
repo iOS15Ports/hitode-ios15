@@ -27,6 +27,7 @@ export type Route =
   | { name: "diagnostics" }
   | { name: "reports" }
   | { name: "appearance" }
+  | { name: "cards" }
   | { name: "covers" }
   | { name: "gamepad" }
   | { name: "radial" }
@@ -48,7 +49,7 @@ export type Route =
 
 const HOME: Route = { name: "library", filter: "all" };
 const FILTERS = ["all", "recent", "favorite", "unstarted"];
-const PLAIN = ["play-accounts", "stats", "import", "scan", "network", "settings", "about", "advanced", "diagnostics", "reports", "appearance", "covers", "gamepad", "radial", "subtitles", "game-storage", "screenshot-storage", "save-storage", "save-sync", "wine-env"];
+const PLAIN = ["play-accounts", "stats", "import", "scan", "network", "settings", "about", "advanced", "diagnostics", "reports", "appearance", "cards", "covers", "gamepad", "radial", "subtitles", "game-storage", "screenshot-storage", "save-storage", "save-sync", "wine-env"];
 const PER_GAME = ["game-review", "game-settings", "game-advanced", "game-saves", "game-run", "game-files", "report", "launch", "game", "install"];
 
 /** The screen a location hash names: `#/settings`, `#/library/recent`, `#/launch/g1`. */
@@ -84,7 +85,12 @@ function sharedCover(from: Route, to: Route): string | null {
 }
 
 /** View state belongs to one visit, never to a URL or a future visit. */
-type Visit = { libraryQuery?: string; reviewSource?: Source; focusSync?: boolean };
+type Visit = {
+  onboarding?: boolean;
+  importLibrary?: boolean;
+  matchUnlinked?: boolean;
+  cloudOffer?: string;
+  libraryQuery?: string; reviewSource?: Source; focusSync?: boolean; browseCloud?: boolean; focusCompanion?: boolean; shareGame?: string | undefined; receivePeer?: string };
 
 type HistoryEntry = {
   route: Route;
@@ -159,8 +165,8 @@ class Navigator {
   }
 
   /** Replaces the current screen without adding a back entry (e.g. launch → game). */
-  replace(route: Route): void {
-    if (route.name !== this.#target.name) this.#visit = {};
+  replace(route: Route, visit?: Visit): void {
+    if (visit || route.name !== this.#target.name) this.#visit = visit ?? {};
     this.#show(route, "fade");
   }
 

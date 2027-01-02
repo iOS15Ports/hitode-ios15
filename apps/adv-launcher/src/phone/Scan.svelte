@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { displayWinPath } from "../lib/display-path";
   import { unfold } from "../lib/transitions";
   import { t } from "../lib/i18n.svelte";
-  import ScanExe from "../components/ScanExe.svelte";
+  import ArchTag from "../components/ArchTag.svelte";
+  import ExeSelect from "../components/ExeSelect.svelte";
   import Icon from "../components/Icon.svelte";
   import PhoneImportFooter from "../components/PhoneImportFooter.svelte";
   import PhoneImportHeader from "../components/PhoneImportHeader.svelte";
@@ -36,7 +38,7 @@
     <main class="scroll body">
       <div>
         <h1 class="phone-h1">{t("添加文件夹")}</h1>
-        {#if !sheetOpen}<div class="mono" style="margin-top: 6px">{scan.root}</div>{/if}
+        {#if !sheetOpen}<div class="mono" style="margin-top: 6px">{displayWinPath(scan.root)}</div>{/if}
       </div>
 
       {#if !sheetOpen}
@@ -68,25 +70,32 @@
           {#each scan.list as g (g.id)}
             {@const locked = scanLocked(g)}
             {@const on = scan.isOn(g)}
+            {@const link = locked ? null : scan.activeLink(g)}
             <div class="row" transition:unfold class:on class:off={locked && !g.setup}>
               <label class="pick">
                 <input type="checkbox" checked={on} disabled={locked} onchange={() => scan.toggle(g)} />
                 <span class="box" aria-hidden="true"><Icon name="check" size={12} stroke={2.2} /></span>
                 <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
                   <span lang={textLang(g.name)} class="ell" style="font-size: 15px">{g.name}</span>
-                  <span class="mono ell" lang="ja">{g.path}</span>
+                  <span class="mono ell" lang="ja">{displayWinPath(g.path)}</span>
+                  {#if link}
+                    <span class="link-note ell">{link.title === g.name ? t("将关联已有游戏") : t("将关联已有游戏「{0}」", link.title)}</span>
+                  {/if}
                 </span>
               </label>
               <div class="sub">
                 <span class="program">
                   {#if locked}
                     <span class="mono ell" style="color: var(--fg2)">{g.exe}</span>
+                    <ArchTag arch={scan.exeOf(g)?.arch} />
                   {:else}
-                    <ScanExe phone name={g.name} exes={g.exes} value={scan.exeOf(g)?.path ?? g.exe} onpick={(v) => scan.setExe(g, v)} />
+                    <ExeSelect size="phone" label={t("{0} 的主程序", g.name)} options={g.exes.map((e) => ({ value: e.path, label: e.path, arch: e.arch }))} value={scan.exeOf(g)?.path ?? g.exe} onpick={(v) => scan.setExe(g, v)} />
                   {/if}
                 </span>
                 {#if !locked}
-                  <PhoneImportMini options={SCAN_ENC_OPTIONS} value={scan.encOf(g)} label={t("{0} 的编码", g.name)} onpick={(v) => scan.setEnc(g, v)} />
+                  {#if !device.windowsNative}
+                    <PhoneImportMini options={SCAN_ENC_OPTIONS} value={scan.encOf(g)} label={t("{0} 的编码", g.name)} onpick={(v) => scan.setEnc(g, v)} />
+                  {/if}
                 {/if}
                 {#if g.setup}
               <span class="note" role="status">{t("暂不支持安装")}</span>
@@ -128,6 +137,10 @@
     font-size: 12px;
     color: var(--fg3);
     white-space: nowrap;
+  }
+  .link-note {
+    font-size: var(--text-caption);
+    color: var(--accent);
   }
   .base {
     position: absolute;
@@ -183,11 +196,11 @@
     transition: color var(--motion-base) ease;
     box-sizing: border-box;
     flex: 1;
-    height: 40px;
+    min-height: var(--control-height);
     display: grid;
     place-items: center;
-    border-radius: 8px;
-    font-size: 15px;
+    border-radius: var(--radius-control);
+    font-size: var(--text-lead);
     color: var(--fg2);
     cursor: pointer;
     font-variant-numeric: tabular-nums;
@@ -266,7 +279,7 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  .program { display: flex; min-width: 0; flex: 1 1 auto; }
+  .program { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
   .sub {
     display: flex;
     flex-wrap: wrap;

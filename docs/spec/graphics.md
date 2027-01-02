@@ -82,6 +82,15 @@ System memory to a default surface MUST upload, and default to default MUST copy
 **Rule**: Apple ARM programmable draws MUST use native Metal through `adv-gpu`, preserving shader semantics and command order. The GPU owner MUST make every submission and preserve resource completion dependencies.
 **Verification**: Test
 
+### GFX-VK-1 Win64 Vulkan
+
+**Rule**: Win64 Vulkan calls MUST retain full-width guest pointers and report the current Win32 drawable area in pixels. Buffer copies MUST observe coherent mapped writes before submission and expose results after fence completion. Dynamic rendering MUST publish the acquired swap chain image through the shared surface store in queue order.
+**Verification**: Test
+
+Buffer updates capture their source bytes when recorded. On Win64, packed A8B8G8R8 UNORM images use the same byte order and image capabilities as R8G8B8A8 UNORM.
+
+The shader front preserves the byte offsets and array strides of push constants and uniform buffers by lowering both to read-only storage bindings. It assembles vectors at scalar-aligned offsets from their individual components.
+
 ## DXGI
 
 ### GFX-DXGI-1 Factory and adapter
@@ -112,6 +121,7 @@ DXGI output ownership uses the same exclusive-mode owner as DirectDraw and DXGI 
 DXGI fullscreen gamma capabilities write 256 equally spaced control points between zero and one, preserving the unused positions. Gamma programming round-trips the full control structure. Scanout uses the first 256 points without scale or offset. Desktop duplication rejects null metadata buffers with `E_INVALIDARG` and preserves the required-size output.
 
 A Win32 desktop process can create a composition chain with a hardware or software device. Its buffers have no window until a compositor attaches the chain.
+Flip-model swap chains MUST keep back-buffer zero identity across presentations. Views created from `GetBuffer(0)` target every subsequent presented frame until `ResizeBuffers`.
 The D3D11 device exposes one DXGI device face through IDXGIDevice3.
 The session delivers EnqueueSetEvent after the earlier graphics work completes.
 
@@ -140,7 +150,7 @@ For supported sizes, CheckDeviceFormat and DEFAULT pool creation MUST agree on p
 
 ### GFX-CAP-3 Excluded resources
 
-**Rule**: The Direct3D 9 front MUST refuse Shader Model 4+, geometry and tessellation shaders, N-patches, and shader ProcessVertices. It MUST NOT advertise cube textures, volume textures, additional swap chains, slots beyond the second render target, or software-VP large constants.
+**Rule**: The Direct3D 9 front MUST refuse Shader Model 4+, geometry and tessellation shaders, N-patches, and shader ProcessVertices. It MUST NOT advertise cube textures, volume textures, slots beyond the second render target, or software-VP large constants.
 **Verification**: Test
 
 ### GFX-CAP-4 Direct3D 11 capability derivation
@@ -159,7 +169,7 @@ Vulkan uses cached sets when the heap indices exceed the push budget or a push
 layout exceeds `maxPushDescriptors`. Descriptor indexing provides the larger
 descriptor limits, and read-only storage buffers
 can share a packed window on devices without descriptor indexing.
-For compact shaders outside the bindless heap, Vulkan numbers descriptors consecutively after packing. Both stages, descriptor writes and dynamic offsets use the same pipeline-wide order. For compact shaders on the Vulkan heap, a runtime array length query uses the bound slice's element count, including when several slices share a descriptor. Storage atomics and component pointers into writable storage vectors select classic descriptor sets for the pipeline. Whole-vector stores remain eligible for heap binding. Vulkan loads storage structures and arrays member by member, and a vector lane through its whole vector, so every load remains eligible. Constant vector lanes become scalar constants, and clip distances are written in a built-in block. Adreno's compiler requires these forms.
+For compact shaders outside the bindless heap, Vulkan numbers descriptors consecutively after packing. Both stages, descriptor writes and dynamic offsets use the same pipeline-wide order. For compact shaders on the Vulkan heap, a runtime array length query uses the bound slice's element count, including when several slices share a descriptor. The heap rewrite converts dynamic array indices to unsigned 32-bit values before adding the slice offset. For fixed-size structures with multiple members, the offset applies to the whole structure, including fields alongside an array. When the device’s storage offset alignment does not guarantee whole blocks, Vulkan uses descriptor sets with byte offsets. Storage atomics and component pointers into writable storage vectors select classic descriptor sets for the pipeline. Whole-vector stores remain eligible for heap binding. Vulkan loads storage structures and arrays member by member, and a vector lane through its whole vector, so every load remains eligible. Constant vector lanes become scalar constants, and clip distances are written in a built-in block. Adreno's compiler requires these forms.
 
 ### GFX-CAP-5 Direct3D 11 format capabilities
 
@@ -220,7 +230,7 @@ apply the border color per tap, and cube gathers address across face boundaries.
 | Device and parent queries | GetDevice and GetDirect3D return AddRef'd interfaces; resource type matches the concrete object. |
 | Texture levels | GetLevelCount reports the stored mip count, or one for AUTOGENMIPMAP, whose sublevels have no interface, lock or description. Managed LOD clamps to the mip range and returns its previous value; other pools return zero. |
 | Mipmap generation | Caps2 advertises automatic mipmap generation. The default filter is LINEAR and both POINT and LINEAR round-trip. CreateTexture accepts AUTOGENMIPMAP with zero or one level for sampled textures in the default and managed pools and render-target textures in the default pool. BGRA8 and BGRX8 storage get a full chain. Other supported formats keep one level and CheckDeviceFormat reports `D3DOK_NOAUTOGEN`. After a level-zero write or a filter change, the sublevels reflect the new contents and filter by the next draw that samples mipmaps. GenerateMipSubLevels regenerates AUTOGENMIPMAP chains from level zero; other textures and single-level chains are unchanged. |
-| Device queries | One implicit swap chain. ValidateDevice checks the same active texture operations and arguments as drawing. It reports one pass or rejects an unsupported active argument. |
+| Device queries | `GetNumberOfSwapChains` counts only the implicit swap chain. ValidateDevice checks the same active texture operations and arguments as drawing. It reports one pass or rejects an unsupported active argument. |
 | Stored-only state | Gamma ramps, clip status, palettes, current palette, cursor visibility and cursor position belong to the device. ShowCursor returns previous visibility. |
 | Exclusions | Software rasterizer registration returns `D3DERR_NOTAVAILABLE`; P8 textures and GFX-CAP-3 exclusions remain unsupported. |
 
@@ -546,11 +556,21 @@ A disabled color operation or an unbound texture selected by the first color arg
 **Verification**: Test
 **Basis**: Wine d3d9 `colorfill_test`, which passes on Windows.
 
+Even-sized DEFAULT plain surfaces in I420, IYUV, YV12 and NV12 expose contiguous planes in guest memory with a luma pitch equal to the width. Unlock converts the sampling image even when the planes span several host allocations, preserving the original bytes for subsequent locks. StretchRect accepts these sources for A8R8G8B8 and X8R8G8B8 destinations.
+
 Plain surfaces with native texels stage dirty regions in packed rows. An outstanding upload MUST NOT require a copy of the entire CPU baseline to update a smaller region. Pending uploads MUST retain immutable pixels through GPU completion. Whole tiles may share immutable rows from up to 16 retained uploads per surface for the next CPU comparison. A partial tile update MUST preserve the baseline outside the lock. Retained staging capacity for these comparisons MUST stay within twice the total size of the covered tiles, counting edge tiles at full size.
 
 R8G8B8 textures, plain surfaces and render targets MUST expose three BGR bytes per guest pixel. Uploads MUST expand to opaque BGRA8 and readback MUST discard alpha.
 
 R5G6B5 render targets MUST retain 5/6/5 precision for GPU sampling and CPU readback. Clear and ColorFill MUST truncate the same channel bits. Capability checks and creation require backing that supports rendering, blending and filtered sampling.
+
+### GFX-COPY-5 Scaling into plain surfaces
+
+**Rule**: StretchRect MUST return `D3DERR_INVALIDCALL` when it would scale into an offscreen plain surface. `IDirectXVideoProcessor::VideoProcessBlt` MUST scale into the surfaces of its video service, whose descriptions report no render-target usage.
+**Verification**: Test
+**Basis**: Observed on Windows 11.
+
+The host draws `VideoProcessBlt` in place of Wine's `dxva2` (NAT-BODY-23).
 
 ### GFX-STATE-1 Neutral fixed state
 

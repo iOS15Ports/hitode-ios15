@@ -36,24 +36,37 @@ pub fn set_video_provider(ext: &mut Ext, provider: VideoProvider) {
     ext.insert(provider);
 }
 
-fn renderer(env: &Env<'_>, graph: u32) -> Option<u32> {
+/// The renderer behind the graph's one video layer: the first connected one,
+/// or the first.
+pub(super) fn renderer(env: &Env<'_>, graph: u32) -> Option<u32> {
     let state = env.ext.try_get::<State>()?;
-    state
+    let mut renderers = state
         .graphs
         .get(&graph)?
         .members
         .iter()
-        .filter_map(|m| m.host)
-        .find(|id| {
-            state
-                .filters
-                .get(id)
-                .is_some_and(|f| f.role == Role::VideoRenderer)
-        })
+        .filter_map(|m| Some((m.host?, state.filters.get(&m.host?)?)))
+        .filter(|(_, f)| f.role == Role::VideoRenderer);
+    let connected = |f: &filter::Filter| f.pins.iter().any(|pin| state.pins[pin].peer != 0);
+    renderers
+        .clone()
+        .find(|(_, f)| connected(f))
+        .or_else(|| renderers.next())
+        .map(|(id, _)| id)
 }
 
 pub(crate) fn available(env: &Env<'_>, graph: u32) -> bool {
     renderer(env, graph).is_some()
+}
+
+pub(crate) fn is_evr_renderer(env: &Env<'_>, graph: u32) -> bool {
+    renderer(env, graph).is_some_and(|id| {
+        env.ext
+            .get::<State>()
+            .filters
+            .get(&id)
+            .is_some_and(|f| f.evr.is_some())
+    })
 }
 
 pub(crate) fn connected(env: &Env<'_>, graph: u32) -> bool {
@@ -103,7 +116,16 @@ pub(crate) fn owner_geometry(env: &Env<'_>, owner: u32) -> Option<VideoWindowGeo
     (provider.window)(env.ext, &env.sys.objects, owner)
 }
 
+/// What a renderer presented since its graph last left the stopped state.
+#[derive(Default)]
+pub(crate) struct Shown {
+    pub frames: u32,
+    /// The latest frame's timestamp, in 100 ns units.
+    pub time: i64,
+}
+
 fn key(graph: u32) -> u64 {
+    // Two graphs in one session can coexist until the previous one detaches.
     (1u64 << 63) | u64::from(graph)
 }
 
@@ -113,7 +135,11 @@ fn layer(env: &Env<'_>, graph: u32) -> Option<VideoLayer> {
     if !window.visible || window.owner == 0 {
         return None;
     }
-    let geometry = owner_geometry(env, window.owner)?;
+    let mut geometry = owner_geometry(env, window.owner)?;
+    if window.fullscreen {
+        geometry.origin = (0, 0);
+        (geometry.width, geometry.height) = geometry.canvas;
+    }
     if !geometry.visible || geometry.width == 0 || geometry.height == 0 {
         return None;
     }
@@ -260,7 +286,10 @@ pub(crate) fn publish(
         diagnostics.last_frame_width = frame.width;
         diagnostics.last_frame_height = frame.height;
     }
-    state(env).graphs.get_mut(&graph).unwrap().video_frame = Some(frame.into_surface());
+    let g = state(env).graphs.get_mut(&graph).unwrap();
+    g.video_shown.frames += 1;
+    g.video_shown.time = (frame.pts_us * 10) as i64;
+    g.video_frame = Some(frame.into_surface());
     let visible = layer(env, graph).is_some();
     let serial = update(env, graph)?;
     if !visible {
@@ -342,9 +371,48 @@ pub fn pump_video<B: adv_cpu::backend::Backend>(
         let g = &env.ext.get::<State>().graphs[&graph];
         let geometry = owner_geometry(&env, g.video.owner);
         if geometry != g.video_geometry {
+            if let Some(renderer) = renderer(&env, graph) {
+                super::evr::sync_video(&mut env, renderer);
+            }
             update(&mut env, graph)
                 .map_err(|hr| format!("DirectShow video window update failed ({hr:#x})"))?;
         }
     }
     Ok(deadline)
+}
+
+// spec: MEDIA-MF-1
+#[cfg(test)]
+#[test]
+fn replacing_a_session_graph_retires_only_the_old_layer() {
+    use super::tests::{activate, env, machine};
+    let mut m = machine();
+    let old = activate(&mut m, CLSID_FILTERGRAPH, IID_IGRAPHBUILDER);
+    let new = activate(&mut m, CLSID_FILTERGRAPH, IID_IGRAPHBUILDER);
+    for graph in [old, new] {
+        state(&mut env(&mut m))
+            .graphs
+            .get_mut(&graph)
+            .unwrap()
+            .media_session = Some(1);
+    }
+    #[derive(Default)]
+    struct Removed(Vec<u64>);
+    set_video_provider(
+        &mut m.ext,
+        VideoProvider {
+            window: |_, _, _| None,
+            update: |ext, _, key, layer| {
+                assert!(layer.is_none());
+                ext.get_or_default::<Removed>().0.push(key);
+                Ok(0)
+            },
+            completed: |_, _| None,
+        },
+    );
+    detach(&mut env(&mut m), old);
+    detach(&mut env(&mut m), new);
+    let removed = &m.ext.get::<Removed>().0;
+    assert_eq!(removed.len(), 2);
+    assert_ne!(removed[0], removed[1]);
 }

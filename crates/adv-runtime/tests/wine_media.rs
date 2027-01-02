@@ -33,9 +33,7 @@ fn probe(name: &str, expected: &str) {
         );
         return;
     }
-    let Some(wine::Wine { dist, probes }) = wine::wine() else {
-        return;
-    };
+    let wine::Wine { dist, probes } = wine::wine();
     let root = std::env::temp_dir().join(format!("adv-media-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let exe = root.join(format!("media_{name}.exe"));
@@ -63,12 +61,12 @@ fn probe(name: &str, expected: &str) {
         std::fs::write(root.join("synthetic.mpg"), padded).unwrap();
     }
     let prefix = root.join("prefix");
-    let system32 = prefix.join("drive_c/windows/system32");
+    let syswow64 = prefix.join("drive_c/windows/syswow64");
     let retained_modules = ["quartz.dll", "wmvcore.dll", "qasf.dll"];
     if name == "fallback" {
-        std::fs::create_dir_all(&system32).unwrap();
+        std::fs::create_dir_all(&syswow64).unwrap();
         for module in retained_modules {
-            std::fs::write(system32.join(format!("wine{module}")), b"stale module").unwrap();
+            std::fs::write(syswow64.join(format!("wine{module}")), b"stale module").unwrap();
         }
     }
     let mut fds = [0; 2];
@@ -92,7 +90,7 @@ fn probe(name: &str, expected: &str) {
     let mut session = Session::start(&config, wake, |_| Ok(())).unwrap();
     if name == "fallback" {
         for module in retained_modules {
-            let retained = std::fs::read(system32.join(format!("wine{module}"))).unwrap();
+            let retained = std::fs::read(syswow64.join(format!("wine{module}"))).unwrap();
             let original = std::fs::read(dist.join("lib/wine/i386-windows").join(module)).unwrap();
             assert!(retained == original, "{module} was not refreshed");
         }
@@ -233,6 +231,12 @@ fn directshow_samples() {
 #[test]
 fn amstream_plays_mpeg_with_late_stream_headers() {
     probe("amstream", "media amstream ok");
+}
+
+// spec: MEDIA-STREAM-13
+#[test]
+fn amstream_audio_samples_signal_events() {
+    probe("amstream_event", "repeat-filled=ok");
 }
 
 // spec: WINE-MEDIA-8, WINE-MEDIA-10, WINE-MEDIA-11
